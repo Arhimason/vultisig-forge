@@ -1,4 +1,5 @@
 """Build an isolated Vultisig Chrome extension, retaining the last good release."""
+import patchstats
 import argparse
 import fcntl
 import json
@@ -141,10 +142,13 @@ def build(pin, trial, live):
 
 def main():
     cli = argparse.ArgumentParser()
-    cli.add_argument("action", choices=["build", "check", "trial"], nargs="?", default="build")
+    cli.add_argument("action", choices=["build", "check", "trial", "stats"], nargs="?", default="build")
     cli.add_argument("--tag", help="stable tag for check/trial (default: latest release)")
     cli.add_argument("--live", action="store_true", help="also request quotes for synthetic addresses")
     args = cli.parse_args()
+    if args.action == "stats":
+        print(json.dumps(patchstats.summarize(patchstats.history(STATE)), indent=2))
+        return
     pin = json.loads(PIN.read_text())
     if args.action != "build":
         tag = args.tag or latest()

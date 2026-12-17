@@ -88,8 +88,18 @@ class ForgeTests(unittest.TestCase):
                 patchctl.apply(self.src, self.pin, self.state)
         record = json.loads((self.state / "conflict.json").read_text())
         self.assertEqual(record["patch"], diff.name)
+        report = patchctl.patchstats.summarize(patchctl.patchstats.history(self.state))
+        self.assertEqual(report["conflictsByFile"], {".gitignore": 1})
+        self.assertEqual(report["pending"][0]["locations"][0]["line"], 1)
         self.assertEqual(record["upstream"], self.pin)
         self.assertEqual((self.src / ".gitignore").read_text(), "node_modules/\n")
+        git("reset", "--quiet", "HEAD", "--", *patchctl.SDK_FILES)
+        diff.write_text(diff.read_text().replace("-wrong", "-node_modules/"))
+        with patch.object(patchctl, "PATCHES", self.root):
+            patchctl.apply(self.src, self.pin, self.state)
+        report = patchctl.patchstats.summarize(patchctl.patchstats.history(self.state))
+        self.assertFalse(report["pending"])
+        self.assertEqual(report["repairs"][0]["changed"], [diff.name])
 
 
 if __name__ == "__main__":

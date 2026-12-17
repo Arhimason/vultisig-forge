@@ -1,4 +1,7 @@
 """Apply the local series to a fresh immutable Yarn installation."""
+import os
+import sys
+import patchstats
 import hashlib
 import json
 import subprocess
@@ -45,17 +48,24 @@ def apply(src, pin, state):
     # Track only the patched SDK modules in this disposable Git index.
     git(src, "add", "-f", "--", *SDK_FILES)
     base = git(src, "write-tree")
+    files = series()
+    hashes = {p.name: sha(p) for p in files}
     result = {}
-    for patch in series():
+    for patch in files:
         print("Applying", patch.name, flush=True)
         try:
-            git(src, "apply", "--index", "--whitespace=error", patch)
-        except subprocess.CalledProcessError:
+            subprocess.run(["git", "apply", "--index", "--whitespace=error", patch],
+                           cwd=src, env=dict(os.environ, LC_ALL="C"), check=True,
+                           stderr=subprocess.PIPE, text=True, errors="replace")
+        except subprocess.CalledProcessError as error:
+            print(error.stderr, file=sys.stderr, end="")
+            patchstats.record(state, pin["tag"], pin["commit"], hashes, patch.name, error.stderr, paths=files)
             (state / "conflict.json").write_text(json.dumps({
                 "upstream": pin, "patch": patch.name, "sha256": sha(patch)
             }, indent=2) + "\n")
             raise
         result[patch.name] = sha(patch)
+    patchstats.record(state, pin["tag"], pin["commit"], result, paths=files)
     git(src, "diff", "--cached", "--check", base)
     print(git(src, "diff", "--cached", "--stat", base), flush=True)
     return result
