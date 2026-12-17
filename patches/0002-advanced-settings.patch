@@ -1,0 +1,158 @@
+diff --git a/core/ui/storage/CustomRpcOverridesSync.tsx b/core/ui/storage/CustomRpcOverridesSync.tsx
+index 3a01527..a26a51a 100644
+--- a/core/ui/storage/CustomRpcOverridesSync.tsx
++++ b/core/ui/storage/CustomRpcOverridesSync.tsx
+@@ -1,28 +1,23 @@
+ import { setCustomRpcOverrides } from '@vultisig/core-chain/chains/customRpc/customRpcOverrides'
+ import { useEffect } from 'react'
+ 
+-import { useHighestVaultDiscountTier } from '../vult/discount/queries/anyVaultTier'
+-import { hasReachedTier } from '../vult/discount/tierOrder'
++import {
++  advancedSettingsTier,
++  useTierEligibility,
++} from '../vult/discount/featureGate/useTierEligibility'
+ import { useCustomRpcOverrides } from './customRpcOverrides'
+ 
+ /**
+  * Hydrates the SDK's in-memory custom RPC override registry, which the
+  * networking layer (balance / fee / broadcast) reads synchronously off the
+  * React tree.
+- *
+- * Security gate: overrides are only applied when the user actually holds the
+- * required VULT tier in at least one vault (entitlement is app-wide) — never
+- * trusting persisted storage alone, since a user could hand-edit local storage
+- * to inject overrides they aren't entitled to. The tier is verified against the
+- * default (trusted) RPC: overrides are not applied until this check passes, so a
+- * tampered RPC override can't itself spoof the balance the tier check reads.
+- * When ineligible the registry is cleared, so the networking layer falls back to
+- * the default endpoints.
++ * Use the same local policy as the settings row.
+  */
+ export const CustomRpcOverridesSync = () => {
+   const overrides = useCustomRpcOverrides()
+-  const { tier } = useHighestVaultDiscountTier()
+-  const isEligible = hasReachedTier({ current: tier, required: 'silver' })
++  const { isEligible } = useTierEligibility({
++    requiredTier: advancedSettingsTier,
++  })
+ 
+   useEffect(() => {
+     setCustomRpcOverrides(isEligible ? overrides : {})
+diff --git a/core/ui/vault/settings/advanced/CustomRpcSettingsRow.tsx b/core/ui/vault/settings/advanced/CustomRpcSettingsRow.tsx
+index 8795801..d107eff 100644
+--- a/core/ui/vault/settings/advanced/CustomRpcSettingsRow.tsx
++++ b/core/ui/vault/settings/advanced/CustomRpcSettingsRow.tsx
+@@ -6,11 +6,12 @@ import { useState } from 'react'
+ import { useTranslation } from 'react-i18next'
+ 
+ import { FeatureTierGate } from '../../../vult/discount/featureGate/FeatureTierGate'
+-import { useTierEligibility } from '../../../vult/discount/featureGate/useTierEligibility'
++import {
++  advancedSettingsTier as requiredTier,
++  useTierEligibility,
++} from '../../../vult/discount/featureGate/useTierEligibility'
+ import { VultTierBadge } from './VultTierBadge'
+ 
+-const requiredTier = 'silver'
+-
+ /**
+  * Custom RPC entry on the Advanced screen. App-wide custom RPC endpoints are a
+  * Silver-tier perk, evaluated across ALL vaults: if any one vault qualifies the
+@@ -38,12 +39,14 @@ export const CustomRpcSettingsRow = () => {
+         }}
+         title={t('custom_rpc')}
+         titleAccessory={
+-          <VultTierBadge>
+-            {t('vult_tier_badge', { ticker: vult.ticker })}
+-          </VultTierBadge>
++          requiredTier && (
++            <VultTierBadge>
++              {t('vult_tier_badge', { ticker: vult.ticker })}
++            </VultTierBadge>
++          )
+         }
+       />
+-      {isGateOpen ? (
++      {requiredTier && isGateOpen ? (
+         <FeatureTierGate
+           isOpen={isGateOpen}
+           onClose={() => setIsGateOpen(false)}
+diff --git a/core/ui/vault/swap/form/advanced/AdvancedSwapSettings.tsx b/core/ui/vault/swap/form/advanced/AdvancedSwapSettings.tsx
+index b92b75f..25f4976 100644
+--- a/core/ui/vault/swap/form/advanced/AdvancedSwapSettings.tsx
++++ b/core/ui/vault/swap/form/advanced/AdvancedSwapSettings.tsx
+@@ -6,12 +6,13 @@ import { useState } from 'react'
+ import { useTranslation } from 'react-i18next'
+ 
+ import { FeatureTierGate } from '../../../../vult/discount/featureGate/FeatureTierGate'
+-import { useTierEligibility } from '../../../../vult/discount/featureGate/useTierEligibility'
++import {
++  advancedSettingsTier as requiredTier,
++  useTierEligibility,
++} from '../../../../vult/discount/featureGate/useTierEligibility'
+ import { useAdvancedSwapSettings } from '../../state/advancedSettings'
+ import { AdvancedSwapSettingsSheet } from './AdvancedSwapSettingsSheet'
+ 
+-const requiredTier = 'silver'
+-
+ /**
+  * Advanced swap settings trigger. Slippage, gas limit and external recipient
+  * overrides are a Silver-tier perk, evaluated across ALL vaults: if any one
+@@ -63,7 +64,7 @@ export const AdvancedSwapSettings = () => {
+           }
+         />
+       )}
+-      {isGateOpen ? (
++      {requiredTier && isGateOpen ? (
+         <FeatureTierGate
+           isOpen={isGateOpen}
+           onClose={() => setIsGateOpen(false)}
+diff --git a/core/ui/vult/discount/featureGate/useTierEligibility.ts b/core/ui/vult/discount/featureGate/useTierEligibility.ts
+index b4ea747..1f9c4da 100644
+--- a/core/ui/vult/discount/featureGate/useTierEligibility.ts
++++ b/core/ui/vult/discount/featureGate/useTierEligibility.ts
+@@ -3,8 +3,11 @@ import { VultDiscountTier } from '@vultisig/core-chain/swap/affiliate'
+ import { useHighestVaultDiscountTier } from '../queries/anyVaultTier'
+ import { hasReachedTier } from '../tierOrder'
+ 
++// Forge's two local settings have no minimum holding. Other callers still supply a tier.
++export const advancedSettingsTier: VultDiscountTier | null = null
++
+ type UseTierEligibilityInput = {
+-  requiredTier: VultDiscountTier
++  requiredTier: VultDiscountTier | null
+ }
+ 
+ type UseTierEligibilityResult = {
+@@ -20,7 +23,8 @@ type UseTierEligibilityResult = {
+ export const useTierEligibility = ({
+   requiredTier,
+ }: UseTierEligibilityInput): UseTierEligibilityResult => {
+-  const { tier, isPending } = useHighestVaultDiscountTier()
++  const { tier, isPending } = useHighestVaultDiscountTier(requiredTier !== null)
++  if (requiredTier === null) return { isEligible: true, isPending: false }
+ 
+   const isEligible = hasReachedTier({ current: tier, required: requiredTier })
+ 
+diff --git a/core/ui/vult/discount/queries/anyVaultTier.ts b/core/ui/vult/discount/queries/anyVaultTier.ts
+index e0c39d1..5f49544 100644
+--- a/core/ui/vult/discount/queries/anyVaultTier.ts
++++ b/core/ui/vult/discount/queries/anyVaultTier.ts
+@@ -24,12 +24,14 @@ type HighestVaultDiscountTier = {
+  * to every vault. The per-address query key is shared with the active-vault
+  * tier query so the two dedupe.
+  */
+-export const useHighestVaultDiscountTier = (): HighestVaultDiscountTier => {
++export const useHighestVaultDiscountTier = (
++  enabled = true
++): HighestVaultDiscountTier => {
+   const vaults = useVaults()
+   const walletCore = useAssertWalletCore()
+ 
+   const queries = useQueries({
+-    queries: vaults.map(vault => {
++    queries: (enabled ? vaults : []).map(vault => {
+       const ethCoin = vault.coins.find(coin => coin.chain === Chain.Ethereum)
+       const address =
+         ethCoin?.address ??

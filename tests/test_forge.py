@@ -1,0 +1,96 @@
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import forge
+import patchctl
+import verify
+
+
+class ForgeTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.state = self.root / "state"
+        self.state.mkdir()
+        self.src = self.root / "src"
+        self.src.mkdir()
+        self.target = self.root / "dist"
+        self.pin = dict(tag="v1.0.0", core_chain="1.2.3")
+        state = patch.object(forge, "STATE", self.state)
+        state.start()
+        self.addCleanup(state.stop)
+
+    def pack(self):
+        ext = self.src / "clients/extension/dist"
+        ext.mkdir(parents=True)
+        forge.dump(ext / "manifest.json", {
+            "manifest_version": 3, "version": "0.1.0",
+            "action": {"default_popup": "popup.html?view=popup"},
+            "background": {"service_worker": "background.js"},
+            "content_scripts": [{"js": ["content.js"]}],
+        })
+        for file in ["popup.html", "background.js", "content.js"]:
+            (ext / file).write_text("fixture")
+        (self.src / "LICENSE").write_text("fixture")
+        forge.dump(self.src / "package.json", {"packageManager": "yarn@4"})
+        self.target.mkdir()
+        forge.pack(self.src, self.target, self.pin, {})
+
+    def test_verify_all_files_and_patch_hashes(self):
+        self.pack()
+        verify.verify(self.target, self.pin, {})
+        with self.assertRaisesRegex(ValueError, "Patch series"):
+            verify.verify(self.target, self.pin, {"0001.patch": "changed"})
+        (self.target / "extension/content.js").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "File mismatch"):
+            verify.verify(self.target, self.pin, {})
+        next(self.target.glob("*.zip")).write_bytes(b"truncated")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            verify.verify(self.target, self.pin, {})
+
+    def test_failed_promotion_restores_previous_release(self):
+        self.pack()
+        with self.assertRaises(FileNotFoundError):
+            forge.promote(self.root / "missing", self.target)
+        verify.verify(self.target, self.pin, {})
+
+    def test_never_replace_unmanaged_directory(self):
+        self.target.mkdir()
+        with self.assertRaisesRegex(ValueError, "unmanaged"):
+            forge.promote(self.root / "other", self.target)
+        self.assertTrue(self.target.is_dir())
+
+    def test_real_series(self):
+        self.assertEqual([p.stem for p in patchctl.series()],
+                         ["0001-zero-swap-fees", "0002-advanced-settings"])
+
+    def test_patch_conflict_records_first_failure(self):
+        git = lambda *args: patchctl.git(self.src, *args)
+        git("init", "-q")
+        (self.src / ".gitignore").write_text("node_modules/\n")
+        git("add", ".gitignore")
+        git("-c", "user.name=fixture", "-c", "user.email=qa@example.org", "commit", "-qm", "fixture")
+        self.pin["commit"] = git("rev-parse", "HEAD")
+        for file in patchctl.SDK_FILES:
+            (self.src / file).parent.mkdir(exist_ok=True, parents=True)
+            (self.src / file).write_text("fixture")
+        forge.dump(self.src / patchctl.SDK / "package.json", {"version": self.pin["core_chain"]})
+        with patch.object(patchctl, "PATCHES", self.root):
+            diff = self.root / "0001-invalid.patch"
+            diff.write_text("--- a/.gitignore\n+++ b/.gitignore\n@@ -1 +1 @@\n-wrong\n+new\n")
+            diff.with_suffix(".md").write_text("fixture")
+            with self.assertRaises(subprocess.CalledProcessError):
+                patchctl.apply(self.src, self.pin, self.state)
+        record = json.loads((self.state / "conflict.json").read_text())
+        self.assertEqual(record["patch"], diff.name)
+        self.assertEqual(record["upstream"], self.pin)
+        self.assertEqual((self.src / ".gitignore").read_text(), "node_modules/\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

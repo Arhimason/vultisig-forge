@@ -1,0 +1,201 @@
+diff --git a/core/ui/vault/swap/affiliate/affiliateBps.test.ts b/core/ui/vault/swap/affiliate/affiliateBps.test.ts
+index 9ae3166..3497c2a 100644
+--- a/core/ui/vault/swap/affiliate/affiliateBps.test.ts
++++ b/core/ui/vault/swap/affiliate/affiliateBps.test.ts
+@@ -18,8 +18,8 @@ const vultDiscount = (tier: VultDiscountTier): SwapDiscount => ({
+ const referralDiscount: SwapDiscount = { referral: {} }
+ 
+ describe('getSwapQuoteAffiliateBps', () => {
+-  it('charges the base rate when no discount applies', () => {
+-    expect(getSwapQuoteAffiliateBps([])).toEqual({ product: 50, referral: 0 })
++  it('charges zero on a local quote without discounts', () => {
++    expect(getSwapQuoteAffiliateBps([])).toEqual({ product: 0, referral: 0 })
+   })
+ 
+   it('drops the product rate by the tier discount', () => {
+@@ -73,10 +73,10 @@ describe('formatAffiliateBpsPercent', () => {
+ })
+ 
+ describe('getSwapFeeDisclosure', () => {
+-  it('quotes the list rate and itemizes nothing when no discount applies', () => {
++  it('quotes zero and itemizes nothing on a local quote', () => {
+     expect(getSwapFeeDisclosure([])).toEqual({
+-      listBps: 50,
+-      chargedBps: 50,
++      listBps: 0,
++      chargedBps: 0,
+       savings: [],
+     })
+   })
+diff --git a/core/ui/vault/swap/affiliate/affiliateBps.ts b/core/ui/vault/swap/affiliate/affiliateBps.ts
+index f9406d5..1272da3 100644
+--- a/core/ui/vault/swap/affiliate/affiliateBps.ts
++++ b/core/ui/vault/swap/affiliate/affiliateBps.ts
+@@ -47,6 +47,9 @@ export type SwapAffiliateBps = {
+ export const getSwapQuoteAffiliateBps = (
+   discounts: SwapDiscount[]
+ ): SwapAffiliateBps => {
++  // Forge sends zero bps and no discount claims on local quotes.
++  if (discounts.length === 0) return { product: 0, referral: 0 }
++
+   const tier = discounts.reduce<VultDiscountTier | null>(
+     (result, discount) => ('vult' in discount ? discount.vult.tier : result),
+     null
+diff --git a/core/ui/vault/swap/affiliate/swapFeeBreakdown.test.ts b/core/ui/vault/swap/affiliate/swapFeeBreakdown.test.ts
+index 0135f2d..3c02811 100644
+--- a/core/ui/vault/swap/affiliate/swapFeeBreakdown.test.ts
++++ b/core/ui/vault/swap/affiliate/swapFeeBreakdown.test.ts
+@@ -114,10 +114,9 @@ describe('swap fee breakdown', () => {
+     const { listRateFee, savings } = breakdown
+ 
+     it('quotes the undiscounted list price on the fee row', () => {
+-      // 0.50% of the swap, whatever the tier — the row states the price, and
+-      // the discounts below state what comes off it.
+-      expect(disclosure.listBps).toBe(50)
+-      expect(listRateFee.amount).toBe((grossPayout * listBps) / bpsPerUnit)
++      const rate = discounts.length ? listBps : 0n
++      expect(disclosure.listBps).toBe(Number(rate))
++      expect(listRateFee.amount).toBe((grossPayout * rate) / bpsPerUnit)
+     })
+ 
+     it('prices every discount row as the share of the swap it waives', () => {
+diff --git a/core/ui/vault/swap/limit/memo.test.ts b/core/ui/vault/swap/limit/memo.test.ts
+index 9b9fb8a..4294ca9 100644
+--- a/core/ui/vault/swap/limit/memo.test.ts
++++ b/core/ui/vault/swap/limit/memo.test.ts
+@@ -25,9 +25,9 @@ const evmAddress = '0x742d35Cc6634C0532925a3b844Bc454e4438f44e'
+ describe('buildLimitSwapMemoForCoins', () => {
+   // Mirrors the SDK fixture `eth-to-btc-12h`, which expresses 1 ETH as a
+   // source_amount of 1e8. Feeding the same trade in native 18-decimal units has
+-  // to land on the identical memo -- if the rescale were wrong the LIM would
++  // to land on the same limit without affiliate fees -- if the rescale were wrong the LIM would
+   // encode a completely different minimum received.
+-  it('matches the SDK fixture when given a native 18-decimal amount', () => {
++  it('preserves the SDK limit without an affiliate for an 18-decimal amount', () => {
+     expect(
+       buildLimitSwapMemoForCoins({
+         fromCoin: ethCoin,
+@@ -37,7 +37,7 @@ describe('buildLimitSwapMemoForCoins', () => {
+         expiryHours: 12,
+         destinationAddress: btcAddress,
+       })
+-    ).toBe(`=<:BTC.BTC:${btcAddress}:4000000/7200/0:v0:50`)
++    ).toBe(`=<:BTC.BTC:${btcAddress}:4000000/7200/0`)
+   })
+ 
+   it.each([
+@@ -53,7 +53,7 @@ describe('buildLimitSwapMemoForCoins', () => {
+         expiryHours,
+         destinationAddress: btcAddress,
+       })
+-    ).toBe(`=<:BTC.BTC:${btcAddress}:4000000/${blocks}/0:v0:50`)
++    ).toBe(`=<:BTC.BTC:${btcAddress}:4000000/${blocks}/0`)
+   })
+ 
+   it('encodes an ERC20 target with its contract suffix', () => {
+@@ -159,9 +159,7 @@ describe('buildLimitSwapMemoForCoins', () => {
+     )
+ 
+     expect(build(fiatEntry)).toBe(build(assetEntry))
+-    expect(build(assetEntry)).toBe(
+-      `=<:BTC.BTC:${btcAddress}:2950000/7200/0:v0:50`
+-    )
++    expect(build(assetEntry)).toBe(`=<:BTC.BTC:${btcAddress}:2950000/7200/0`)
+   })
+ })
+ 
+diff --git a/node_modules/@vultisig/core-chain/dist/swap/general/swapkit/api/getSwapKitQuote.js b/node_modules/@vultisig/core-chain/dist/swap/general/swapkit/api/getSwapKitQuote.js
+index 9b1740a..5b540dc 100644
+--- a/node_modules/@vultisig/core-chain/dist/swap/general/swapkit/api/getSwapKitQuote.js
++++ b/node_modules/@vultisig/core-chain/dist/swap/general/swapkit/api/getSwapKitQuote.js
+@@ -800,6 +800,12 @@ export const getSwapKitQuote = async ({ from, to, amount, affiliateBps, slippage
+         disableBalanceCheck: true,
+         disableBuildTx: shouldUseTransferTx(source.chain) && !swapKitPrebuiltTxSourceChains.has(source.chain) ? true : undefined,
+     }));
++    // Validate raw charges before an unresolved service fee can hide an affiliate.
++    for (const fee of [...(route.fees ?? []), ...(swapResponse.fees ?? [])]) {
++        if (fee.type?.toLowerCase() === 'affiliate' && !isZeroFeeAmount(String(fee.amount))) {
++            throw new Error('Unexpected SwapKit affiliate fee');
++        }
++    }
+     const routeProvider = getRouteProviderName(swapResponse) ?? getRouteProviderName(route);
+     // Read from the quote-stage route, unlike `dstAmount` and `routeProvider`
+     // which prefer the swap-stage response. No `/v3/swap` shape we model carries
+diff --git a/node_modules/@vultisig/core-chain/dist/swap/native/limitSwapMemo.js b/node_modules/@vultisig/core-chain/dist/swap/native/limitSwapMemo.js
+index f61c79e..92791ab 100644
+--- a/node_modules/@vultisig/core-chain/dist/swap/native/limitSwapMemo.js
++++ b/node_modules/@vultisig/core-chain/dist/swap/native/limitSwapMemo.js
+@@ -382,7 +382,7 @@ const buildMemo = (inputs, includeAffiliate) => {
+ export const buildLimitSwapMemo = (inputs) => {
+     validateLimitSwapInputs(inputs);
+     const sourceChainKind = getLimitSwapSourceChainKind(inputs.source_asset);
+-    const affiliateMemo = buildMemo(inputs, true);
++    const affiliateMemo = buildMemo(inputs, false);
+     if (sourceChainKind === 'utxo') {
+         try {
+             assertMemoByteLength(affiliateMemo, sourceChainKind);
+diff --git a/node_modules/@vultisig/core-chain/dist/swap/quote/findSwapQuote.js b/node_modules/@vultisig/core-chain/dist/swap/quote/findSwapQuote.js
+index 0b97988..291b838 100644
+--- a/node_modules/@vultisig/core-chain/dist/swap/quote/findSwapQuote.js
++++ b/node_modules/@vultisig/core-chain/dist/swap/quote/findSwapQuote.js
+@@ -1,7 +1,6 @@
+ import { Chain } from '@vultisig/core-chain/Chain';
+ import { isChainOfKind } from '@vultisig/core-chain/ChainKind';
+ import { getChainDangerousReason, getEvmDangerousReason } from '@vultisig/core-chain/security/dangerousAddresses';
+-import { getSwapAffiliateBps } from '@vultisig/core-chain/swap/affiliate';
+ import { getCowSwapQuote } from '@vultisig/core-chain/swap/general/cowswap/api/getCowSwapQuote';
+ import { cowSwapChainConfig, cowSwapSupportedChains } from '@vultisig/core-chain/swap/general/cowswap/config';
+ import { getJupiterSwapQuote } from '@vultisig/core-chain/swap/general/jupiter/api/getJupiterSwapQuote';
+@@ -557,7 +556,7 @@ const toProviderSlippage = (slippageTolerance) => {
+ export const findSwapQuotes = async (input) => {
+     // Provider requests yield before the returned transaction is safety-bound. Own a synchronous
+     // snapshot so caller mutations cannot make a response for pair A receive pair B's fingerprint.
+-    const { from, to, amount, referral, vultDiscountTier, affiliateConfig, recipient, slippageTolerance, excludeProviders, } = cloneSwapSafetyValue(input);
++    const { from, to, amount, affiliateConfig, recipient, slippageTolerance, excludeProviders, } = cloneSwapSafetyValue(input);
+     // Runtime guard: THORName affiliateFeeAddress must be lowercase.
+     // THORChain memo parsing is case-sensitive — passing 'STVS' instead of 'stvs'
+     // silently routes affiliate fees to the vultisig-0 default instead of the
+@@ -567,9 +566,9 @@ export const findSwapQuotes = async (input) => {
+         nativeAffiliateFeeAddress !== nativeAffiliateFeeAddress.toLowerCase()) {
+         throw new SwapError(SwapErrorCode.InvalidConfig, `THORName affiliateFeeAddress must be lowercase. THORChain memo parsing is case-sensitive. Using "${nativeAffiliateFeeAddress}" will silently break affiliate fee routing.`);
+     }
+-    const affiliateBps = getSwapAffiliateBps(vultDiscountTier ?? null);
+-    const vultDiscount = vultDiscountTier ? [{ vult: { tier: vultDiscountTier } }] : [];
+-    const referralDiscount = referral ? [{ referral: {} }] : [];
++    // Forge: no wallet commission, referral or tier claim on any quote path.
++    const affiliateBps = 0;
++    const vultDiscount = [];
+     // When the caller requests an external recipient, restrict routing to the
+     // providers that send the swapped output to an explicit address (native,
+     // CowSwap, and RUJI Trade). Aggregators that pay the initiator would silently misroute funds,
+@@ -605,13 +604,10 @@ export const findSwapQuotes = async (input) => {
+                 to,
+                 amount: amountNumber,
+                 slippageToleranceBps: nativeSlippageBps,
+-                referral,
+-                affiliateBps,
+-                nativeAffiliateConfig: affiliateConfig?.native,
+             });
+             return {
+                 quote: { native },
+-                discounts: swapChain === Chain.THORChain ? [...vultDiscount, ...referralDiscount] : vultDiscount,
++                discounts: [],
+             };
+         },
+     }));
+@@ -837,6 +833,15 @@ export const findSwapQuotes = async (input) => {
+     }
+     const runFetchers = (list, timeoutMs) => Promise.allSettled(list.map(async (fetcher) => {
+         const quote = bindQuoteSafetyMetadata(await withTimeout(fetcher.fetch(), timeoutMs), from, to, normalizedRecipient ?? to.address, amount);
++        // Exclude only the offending route, preserving gas and provider fees.
++        const { native, general } = quote.quote;
++        const tx = general?.tx;
++        const fee = native?.fees.affiliate ?? tx?.evm?.affiliateFee?.amount ??
++            tx?.solana?.swapFee?.amount ?? tx?.transfer?.swapFee?.amount ?? 0;
++        if (BigInt(fee) !== 0n || (native ?? general).affiliate?.affiliateBps > 0 ||
++            native?.memo.split(':')[4]) {
++            throw new Error('Unexpected swap affiliate fee');
++        }
+         return {
+             quote,
+             outputAmount: getComparableOutputAmount(quote, to, fetcher.providerName),

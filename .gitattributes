@@ -1,0 +1,3 @@
+* text=auto eol=lf
+# Blank context lines in unified diffs must retain their single-space prefix.
+*.patch whitespace=-blank-at-eol

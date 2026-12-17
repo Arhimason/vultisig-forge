@@ -1,0 +1,167 @@
+"""Build an isolated Vultisig Chrome extension, retaining the last good release."""
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import urllib.request
+import zipfile
+from pathlib import Path
+
+from patchctl import ROOT, apply, git, series, sha
+from verify import verify
+
+STATE = ROOT / ".forge"
+DIST = ROOT / "dist"
+PIN = ROOT / "upstream.json"
+
+
+def run(cwd, *args):
+    print("+", *args, flush=True)
+    subprocess.run(args, cwd=cwd, check=True)
+
+
+def latest():
+    with urllib.request.urlopen("https://api.github.com/repos/vultisig/vultisig-windows/releases/latest", timeout=25) as response:
+        return json.load(response)["tag_name"]
+
+
+def resolve(repo, tag):
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        raise ValueError(f"Bad release tag: {tag}")
+    ref = "refs/tags/" + tag
+    entries = git(ROOT, "ls-remote", "--exit-code", repo, ref, ref + "^{}")
+    refs = {line.split()[1]: line.split()[0] for line in entries.splitlines()}
+    return refs.get(ref + "^{}") or refs[ref]
+
+
+def dump(file, value):
+    file.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+
+
+def pack(src, output, pin, patches):
+    extension = output / "extension"
+    shutil.copytree(src / "clients/extension/dist", extension)
+    manifest = json.loads((extension / "manifest.json").read_text())
+    if manifest["manifest_version"] != 3:
+        raise ValueError("Expected Chrome MV3")
+    entries = [manifest["background"]["service_worker"], manifest["action"]["default_popup"].split("?")[0]]
+    entries.extend(js for item in manifest["content_scripts"] for js in item.get("js", []))
+    for name in entries:
+        if not (extension / name).is_file():
+            raise ValueError(f"Missing extension entry: {name}")
+    archive = output / f"vultisig-forge-{pin['tag']}.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for f in sorted(extension.rglob("*")):
+            if f.is_file():
+                z.write(f, f.relative_to(extension))
+    digest = sha(archive)
+    dump(output / "upstream.json", pin)
+    dump(output / "release.json", {
+        "upstream": pin, "patches": patches, "version": manifest["version"],
+        "node": subprocess.check_output(["node", "-v"], text=True).strip(),
+        "yarn": json.loads((src / "package.json").read_text())["packageManager"],
+        "archive": archive.name, "sha256": digest,
+    })
+    (output / "SHA256SUMS").write_text(f"{digest}  {archive.name}\n")
+    shutil.copyfile(src / "LICENSE", output / "LICENSE.upstream")
+
+
+def promote(output, target):
+    previous = STATE / ("previous-" + target.name)
+    if target.exists():
+        if not (target / "release.json").is_file() or target.is_symlink():
+            raise ValueError(f"Refusing to replace unmanaged directory {target}")
+        if previous.exists():
+            shutil.rmtree(previous)
+        target.rename(previous)
+    try:
+        output.rename(target)
+    except BaseException:
+        if not target.exists() and previous.exists():
+            previous.rename(target)
+        raise
+
+
+def run_test(src, name, options=(), args=()):
+    # Resolve the exact workspace packages without adding fixtures to the build graph.
+    target = src / ("forge-" + name)
+    if target.exists():
+        raise FileExistsError(target)
+    shutil.copyfile(ROOT / "tests" / name, target)
+    try:
+        run(src, "node", *options, target.name, *args)
+    finally:
+        target.unlink()
+
+
+def build(pin, trial, live):
+    state_tmp = STATE / "tmp"
+    state_tmp.mkdir(exist_ok=True)
+    os.environ.update(TMPDIR=str(state_tmp), YARN_ENABLE_TELEMETRY="0",
+                      YARN_ENABLE_PROGRESS_BARS="0", PLAYWRIGHT_BROWSERS_PATH=str(STATE / "browsers"),
+                      YARN_NM_MODE="classic", GOMAXPROCS="2", RAYON_NUM_THREADS="2")
+    if subprocess.check_output(["node", "-p", "process.versions.node.split('.')[0]"], text=True).strip() != "24":
+        raise ValueError("Node.js 24 required")
+    with tempfile.TemporaryDirectory(prefix="build-", dir=STATE) as work:
+        src = Path(work) / "source"
+        run(ROOT, "git", "clone", "--depth", "1", "--single-branch", "--branch", pin["tag"], pin["repository"], src)
+        if git(src, "rev-parse", "HEAD") != pin["commit"]:
+            raise ValueError("Tag moved, refusing to install")
+        pm = json.loads((src / "package.json").read_text())["packageManager"]
+        yarn = ["node", ".yarn/releases/" + pm.replace("@", "-") + ".cjs"]
+        run(src, *yarn, "install", "--immutable")
+        patches = apply(src, pin, STATE)
+        run_test(src, "fees.test.mjs", options=["--test"])
+        run(src, *yarn, "test", "--maxWorkers=3", "core/ui/vault/swap",
+            "core/ui/vault/settings/advanced/customRpc", "core/ui/vult/discount")
+        run(src, *yarn, "workspace", "@clients/extension", "test:unit", "--maxWorkers=3")
+        if live:
+            run_test(src, "quotes.mjs")
+        run(src, *yarn, "build:extension")
+        run(src, "node", "node_modules/playwright/cli.js", "install", "chromium", "--no-shell")
+        output = Path(work) / "release"
+        output.mkdir()
+        pack(src, output, pin, patches)
+        run_test(src, "smoke.mts", options=["--import", "tsx"], args=[output / "extension"])
+        git(src, "diff", "--exit-code")
+        if patches != {p.name: sha(p) for p in series()}:
+            raise ValueError("Patch series changed during build")
+        verify(output, pin, patches)
+        target = STATE / "candidate" if trial else DIST
+        promote(output, target)
+        conflict = STATE / "conflict.json"
+        if conflict.exists() and json.loads(conflict.read_text())["upstream"] == pin:
+            conflict.unlink()
+        print("Verified:", target / "extension")
+
+
+def main():
+    cli = argparse.ArgumentParser()
+    cli.add_argument("action", choices=["build", "check", "trial"], nargs="?", default="build")
+    cli.add_argument("--tag", help="stable tag for check/trial (default: latest release)")
+    cli.add_argument("--live", action="store_true", help="also request quotes for synthetic addresses")
+    args = cli.parse_args()
+    pin = json.loads(PIN.read_text())
+    if args.action != "build":
+        tag = args.tag or latest()
+        commit = resolve(pin["repository"], tag)
+        print("Pinned:", pin["tag"], pin["commit"], "\nCandidate:", tag, commit, flush=True)
+        if pin["tag"] == tag and pin["commit"] != commit:
+            raise ValueError("Tag moved")
+        if args.action == "check":
+            return
+        pin.update(tag=tag, commit=commit)
+    elif args.tag:
+        cli.error("Use trial --tag VERSION for unpinned builds")
+    STATE.mkdir(exist_ok=True)
+    with (STATE / "build.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        build(pin, args.action == "trial", args.live)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/vultisig/vultisig-windows.git",
+  "tag": "v1.0.81",
+  "commit": "b238e1d7d39c8a5c8c9cf79511b2fdc5a4332cfe",
+  "core_chain": "6.4.1"
+}
