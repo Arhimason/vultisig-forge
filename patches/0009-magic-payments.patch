@@ -326,10 +326,10 @@ index 1d3ffd6..edd6555 100644
        />
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
 new file mode 100644
-index 0000000..6cc3a74
+index 0000000..6cbf1e1
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/Magic.tsx
-@@ -0,0 +1,971 @@
+@@ -0,0 +1,1001 @@
 +import { useTransactionRecordsQuery } from '@core/ui/storage/transactionHistory'
 +import { Button } from '@lib/ui/buttons/Button'
 +import { borderRadius } from '@lib/ui/css/borderRadius'
@@ -363,9 +363,18 @@ index 0000000..6cc3a74
 +} from '../../state/currentVault'
 +import { usePortfolioVaultCoins } from '../../state/currentVaultCoins'
 +import { useMagicCopy } from './copy'
-+import { Asset, display, key, parseAmount, usd } from './plan'
++import { GasDetails } from './GasDetails'
++import {
++  Asset,
++  display,
++  expensiveGas,
++  key,
++  parseAmount,
++  topUpCost,
++  usd,
++} from './plan'
 +import { deadline, readBalance, search } from './portfolio'
-+import { label, Receipt } from './Receipt'
++import { label, money, Receipt } from './Receipt'
 +import { Review, ReviewInput } from './Review'
 +import { changePending, Goal, Leg, Pending, readPending } from './session'
 +import { track } from './track'
@@ -954,7 +963,7 @@ index 0000000..6cc3a74
 +                    {c.held} · {display(result.dest, result.dest.balance)}{' '}
 +                    {label(result.dest)}
 +                  </small>
-+                  {result.sendGas > 0n && (
++                  {!plan && result.sendGas > 0n && (
 +                    <small>
 +                      {c.fee} · {display(result.fee, result.sendGas)}{' '}
 +                      {result.fee.ticker}
@@ -975,8 +984,8 @@ index 0000000..6cc3a74
 +                          >
 +                            {result.plans.map((p, i) => (
 +                              <option key={i} value={i}>
-+                                #{i + 1} · {p.steps[0]?.from.ticker} · $
-+                                {p.cost.toFixed(2)} · {c.swap} ×{' '}
++                                #{i + 1} · {p.steps[0]?.from.ticker} ·{' '}
++                                {money(p.priced ? p.cost : null)} · {c.swap} ×{' '}
 +                                {p.steps.length}
 +                              </option>
 +                            ))}
@@ -1001,6 +1010,15 @@ index 0000000..6cc3a74
 +                              <span>
 +                                → ≈ {display(s.to, s.output)} {label(s.to)}
 +                              </span>
++                              {s.kind === 'gas' && (
++                                <small>
++                                  {c.topUpCost} ·{' '}
++                                  {money(topUpCost(s, result.assets))}
++                                </small>
++                              )}
++                              {expensiveGas(s, result.assets) && (
++                                <small role="alert">{c.expensiveGas}</small>
++                              )}
 +                            </li>
 +                          ))}
 +                          {goal.pay && (
@@ -1014,9 +1032,14 @@ index 0000000..6cc3a74
 +                          )}
 +                        </ol>
 +                        {!goal.pay && !next && <b>{c.done}</b>}
++                        <GasDetails rows={plan.gas} />
 +                        <footer>
 +                          <small>{c.cost}</small>
-+                          <b>≈ ${plan.cost.toFixed(2)}</b>
++                          <b>
++                            {plan.priced
++                              ? '≈ ' + money(plan.cost)
++                              : c.unknownCost}
++                          </b>
 +                        </footer>
 +                      </section>
 +                      {(next || goal.pay) && (
@@ -1290,7 +1313,14 @@ index 0000000..6cc3a74
 +    order: -1;
 +    accent-color: ${getColor('buttonPrimary')};
 +  }
++  .gas-row {
++    display: grid;
++    gap: 4px;
++    margin-bottom: 12px;
++    font-variant-numeric: tabular-nums;
++  }
 +  summary {
++    cursor: pointer;
 +    padding: 6px 0;
 +    color: ${getColor('textShyExtra')};
 +  }
@@ -1303,7 +1333,7 @@ index 0000000..6cc3a74
 +`
 diff --git a/core/ui/vault/swap/magic/Receipt.tsx b/core/ui/vault/swap/magic/Receipt.tsx
 new file mode 100644
-index 0000000..8255a99
+index 0000000..e745224
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/Receipt.tsx
 @@ -0,0 +1,92 @@
@@ -1315,7 +1345,7 @@ index 0000000..8255a99
 +
 +export const label = (coin: { ticker: string; chain: string }) =>
 +  coin.ticker + ' · ' + coin.chain
-+function money(value: number | null) {
++export function money(value: number | null) {
 +  return value === null
 +    ? '—'
 +    : new Intl.NumberFormat('en-US', {
@@ -1612,10 +1642,10 @@ index 0000000..c34ca54
 +}
 diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
 new file mode 100644
-index 0000000..ebf4a71
+index 0000000..e43a6ea
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/copy.ts
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,146 @@
 +import { useTranslation } from 'react-i18next'
 +
 +const en = {
@@ -1643,6 +1673,16 @@ index 0000000..ebf4a71
 +  done: 'Your target balance is available.',
 +  cost: 'Estimated cost',
 +  gas: 'Gas top-up',
++  topUpCost: 'Top-up cost incl. fees',
++  expensiveGas:
++    'Expensive top-up. Fees and exchange losses could take at least 25% of the input. Check other sources before signing.',
++  reserves: 'Gas reserves',
++  swapReserve: 'Swap reserve',
++  minimum: 'Wallet minimum',
++  remaining: 'Estimated balance after route',
++  gasHint:
++    'Balances assume the full reserves are used. Unused gas and the wallet minimum stay in your wallet.',
++  unknownCost: 'USD estimate unavailable',
 +  via: 'Intermediate swap',
 +  swap: 'Swap',
 +  send: 'Send',
@@ -1704,6 +1744,16 @@ index 0000000..ebf4a71
 +  done: 'Нужная сумма уже на балансе.',
 +  cost: 'Оценка расходов',
 +  gas: 'Пополнение газа',
++  topUpCost: 'Расходы с учётом комиссии',
++  expensiveGas:
++    'Дорогое пополнение. На комиссии и обмен может уйти 25% суммы или больше. Перед подписью проверьте другие источники.',
++  reserves: 'Резервы газа',
++  swapReserve: 'Резерв на обмены',
++  minimum: 'Минимум кошелька',
++  remaining: 'Остаток после маршрута',
++  gasHint:
++    'Остаток рассчитан с полным расходом резерва. Минимум кошелька и неиспользованный газ остаются у вас.',
++  unknownCost: 'Нет оценки в USD',
 +  via: 'Промежуточный обмен',
 +  swap: 'Обмен',
 +  send: 'Перевод',
@@ -1744,10 +1794,10 @@ index 0000000..ebf4a71
 +  useTranslation().i18n.language?.startsWith('ru') ? ru : en
 diff --git a/core/ui/vault/swap/magic/plan.ts b/core/ui/vault/swap/magic/plan.ts
 new file mode 100644
-index 0000000..5cc8b84
+index 0000000..70e9fe9
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/plan.ts
-@@ -0,0 +1,449 @@
+@@ -0,0 +1,496 @@
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +import type { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
 +
@@ -1783,13 +1833,37 @@ index 0000000..5cc8b84
 +  'output' | 'provider' | 'quote' | 'reserve' | 'networkFee' | 'nativeExtra'
 +> | null>
 +export const stepReserve = (step: Step) => step.reserve ?? step.from.gas
-+type Plan = { steps: Step[]; cost: number }
++export type GasBalance = {
++  coin: Asset
++  swaps: bigint
++  send: bigint
++  remaining: bigint
++}
++type Plan = { steps: Step[]; cost: number; priced: boolean; gas: GasBalance[] }
 +export const key = (coin: AccountCoin) =>
 +  JSON.stringify([coin.chain, coin.id ?? '', coin.address])
 +const unit = (coin: Pick<AccountCoin, 'decimals'>) =>
 +  10n ** BigInt(coin.decimals)
 +export const usd = (coin: Asset, amount: bigint) =>
 +  (Number(amount) / Number(unit(coin))) * coin.price
++const stepCost = (s: Step, gas: Asset) =>
++  usd(s.from, s.input) +
++  usd(gas, s.networkFee ?? stepReserve(s)) -
++  usd(s.to, s.output)
++
++// Price the exchange loss and its source fee, not the gas kept by the user.
++export function topUpCost(step: Step, assets: Asset[]) {
++  const gas = assets.find(a => !a.id && a.chain === step.from.chain)
++  if (!gas?.price || !step.from.price || !step.to.price) return null
++  return Math.max(0, stepCost(step, gas))
++}
++
++export function expensiveGas(step: Step, assets: Asset[]) {
++  if (step.kind !== 'gas') return false
++  const loss = topUpCost(step, assets)
++  return loss !== null && loss >= 0.01 && loss * 4 >= usd(step.from, step.input)
++}
++
 +const min = (a: bigint, b: bigint) => (a < b ? a : b)
 +const ceil = (a: bigint, b: bigint) => (a + b - 1n) / b
 +
@@ -1898,6 +1972,7 @@ index 0000000..5cc8b84
 +
 +type Request = {
 +  deep?: boolean
++  pay?: boolean
 +  bps: number
 +  assets: Asset[]
 +  target: Asset
@@ -1912,6 +1987,7 @@ index 0000000..5cc8b84
 +  target,
 +  amount,
 +  sendGas,
++  pay = sendGas > 0n,
 +  quote,
 +  signal,
 +  deep = false,
@@ -1976,14 +2052,7 @@ index 0000000..5cc8b84
 +        priority(b) - priority(a) || usd(b, b.balance) - usd(a, a.balance)
 +    )
 +  const cost = (steps: Step[]) =>
-+    steps.reduce(
-+      (sum, s) =>
-+        sum +
-+        usd(s.from, s.input) +
-+        usd(native(s.from)!, s.networkFee ?? stepReserve(s)) -
-+        usd(s.to, s.output),
-+      0
-+    )
++    steps.reduce((sum, s) => sum + stepCost(s, native(s.from)!), 0)
 +  const gasSteps = async (gas: Asset, need: bigint, path: Step[]) => {
 +    // Only already funded donors. Never borrow from the planned payment.
 +    need = withReserve(need, bps)
@@ -2076,10 +2145,35 @@ index 0000000..5cc8b84
 +      : [[]]
 +  signal.throwIfAborted()
 +  if (!starts.length) return []
-+  const finish = (steps: Step[]): Plan => ({
-+    steps,
-+    cost: cost(steps) + usd(fee, sendGas - min(sendGas, fee.keep ?? 0n)),
-+  })
++  const finish = (steps: Step[]): Plan => {
++    // A wallet minimum stays in the balance. The send budget includes it
++    // for affordability, but it is neither spent nor held once per swap.
++    const transfer = sendGas - min(sendGas, fee.keep ?? 0n)
++    const gas: GasBalance[] = []
++    for (const coin of assets) {
++      if (coin.id) continue
++      const swaps = steps.reduce(
++        (total, s) =>
++          total + (s.from.chain === coin.chain ? stepReserve(s) : 0n),
++        0n
++      )
++      const send = coin === fee ? transfer : 0n
++      if (!send && !swaps) continue
++      const payment = pay && coin === target ? amount : 0n
++      gas.push({
++        coin,
++        swaps,
++        send,
++        remaining: balance(coin, steps) - send - payment,
++      })
++    }
++    return {
++      steps,
++      gas,
++      priced: gas.every(row => row.coin.price > 0),
++      cost: cost(steps) + usd(fee, transfer),
++    }
++  }
 +  if (free(target, starts[0]) >= 0n) return [finish(starts[0])]
 +  if (!target.price) return []
 +  async function extend(path: Step[], from: Asset) {
@@ -2181,7 +2275,10 @@ index 0000000..5cc8b84
 +  )
 +  signal.throwIfAborted()
 +  return plans.sort(
-+    (a, b) => a.cost - b.cost || a.steps.length - b.steps.length
++    (a, b) =>
++      Number(b.priced) - Number(a.priced) ||
++      a.cost - b.cost ||
++      a.steps.length - b.steps.length
 +  )
 +}
 +
@@ -2199,10 +2296,10 @@ index 0000000..5cc8b84
 +  payload.toAddress === expected.address
 diff --git a/core/ui/vault/swap/magic/portfolio.ts b/core/ui/vault/swap/magic/portfolio.ts
 new file mode 100644
-index 0000000..7d04487
+index 0000000..6095d8e
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/portfolio.ts
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,215 @@
 +import type { TransactionRecord } from '@core/ui/transaction-history/core'
 +import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
 +import { getEvmClient } from '@vultisig/core-chain/chains/evm/client'
@@ -2369,6 +2466,7 @@ index 0000000..7d04487
 +  const plans = await planPayment({
 +    assets,
 +    target: dest,
++    pay,
 +    amount,
 +    bps,
 +    deep,
@@ -2820,5 +2918,50 @@ index 0000000..f7926f2
 +  return (
 +    sorted[Math.floor((fees.size - 1) / 2)] *
 +    BigInt(Math.min(32, Math.floor(fees.size / 2)))
++  )
++}
+diff --git a/core/ui/vault/swap/magic/GasDetails.tsx b/core/ui/vault/swap/magic/GasDetails.tsx
+new file mode 100644
+index 0000000..2f7ff59
+--- /dev/null
++++ b/core/ui/vault/swap/magic/GasDetails.tsx
+@@ -0,0 +1,39 @@
++import { useMagicCopy } from './copy'
++import { display, GasBalance, key } from './plan'
++import { label } from './Receipt'
++
++export function GasDetails({ rows }: { rows: GasBalance[] }) {
++  const c = useMagicCopy()
++  if (!rows.length) return null
++  return (
++    <details data-testid="magic-gas">
++      <summary>
++        {c.reserves} · {rows.map(row => row.coin.ticker).join(', ')}
++      </summary>
++      {rows.map(({ coin, swaps, send, remaining }) => (
++        <div className="gas-row" key={key(coin)}>
++          <strong>{label(coin)}</strong>
++          {swaps > 0n && (
++            <small>
++              {c.swapReserve} · {display(coin, swaps)} {coin.ticker}
++            </small>
++          )}
++          {send > 0n && (
++            <small>
++              {c.fee} · {display(coin, send)} {coin.ticker}
++            </small>
++          )}
++          {!!coin.keep && (
++            <small>
++              {c.minimum} · {display(coin, coin.keep)} {coin.ticker}
++            </small>
++          )}
++          <div>
++            {c.remaining} ≈ {display(coin, remaining)} {coin.ticker}
++          </div>
++        </div>
++      ))}
++      <small>{c.gasHint}</small>
++    </details>
 +  )
 +}

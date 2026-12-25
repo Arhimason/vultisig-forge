@@ -837,7 +837,7 @@ index e9c5df7..228a08a 100644
  import {
 @@ -34,6 +35,7 @@ import { Asset, display, key, parseAmount, usd } from './plan'
  import { deadline, readBalance, search } from './portfolio'
- import { label, Receipt } from './Receipt'
+ import { label, money, Receipt } from './Receipt'
  import { Review, ReviewInput } from './Review'
 +import { invoiceCurrent, scanInvoice } from './scanInvoice'
  import { changePending, Goal, Leg, Pending, readPending } from './session'

@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   display,
+  expensiveGas,
   matchesPayment,
   parseAmount,
   planPayment,
+  topUpCost,
   type Asset,
 } from './core/ui/vault/swap/magic/plan.ts'
 import { settle, totals, type Leg } from './core/ui/vault/swap/magic/session.ts'
@@ -432,11 +434,23 @@ test('a wallet floor survives two SOL swaps but is held and charged only once', 
       ]
     )
     assert.ok(Math.abs(plan.cost - 0.15) < 1e-10)
+    assert.deepEqual(plan.gas, [
+      { coin: fee, swaps: 0n, send: 10n, remaining: 1n },
+      { coin: sol, swaps: 13n, send: 0n, remaining: 10n },
+    ])
+    assert.ok(Math.abs(topUpCost(plan.steps[0], [sol])! - 0.03) < 1e-10)
     sol.balance--
     assert.deepEqual(await search([target, fee, sol], quote, 10n, deep), [])
   }
   const native = { ...coin('Solana', 10040n), keep: 30n }
-  assert.equal((await search([native], rate, 40n))[0].cost, 0.1)
+  const [direct] = await search([native], rate, 40n)
+  assert.equal(direct.cost, 0.1)
+  assert.deepEqual(direct.gas, [
+    { coin: native, swaps: 0n, send: 10n, remaining: 30n },
+  ])
+  assert.deepEqual((await search([native], rate, 0n))[0].gas, [])
+  native.price = 0
+  assert.equal((await search([native], rate, 40n))[0].priced, false)
 })
 test('resize an over-budget native quote and only retain an exact affordable input', async () => {
   const target = coin('BSC', 0n)
@@ -543,6 +557,9 @@ test('a mid-sized bridge fallback fits when micro quotes fail and $1 would crowd
     )
     assert.equal(plan.steps[0].input, 3000n)
     assert.ok(plan.steps[1].output >= 10050n)
+    assert.equal(expensiveGas(plan.steps[0], [donor]), true)
+    assert.equal(expensiveGas(plan.steps[1], [donor]), false)
+    assert.equal(topUpCost(plan.steps[0], []), null)
     assert.ok(calls <= (deep ? 30 : 8))
   }
 })
@@ -568,4 +585,21 @@ test('failed gas comparisons cannot starve the payment quote in quick search', a
   )
   assert.equal(p.steps.at(-1)!.to, target)
   assert.ok(calls <= 8)
+})
+
+test('a small top-up can lose over a quarter but less than one cent', () => {
+  const from = { ...coin('Solana', 10000n), decimals: 4 }
+  const to = { ...coin('BSC', 0n), decimals: 4 }
+  const step = {
+    kind: 'gas' as const,
+    from,
+    to,
+    provider: 'test',
+    input: 200n,
+    output: 125n,
+    reserve: 100n,
+    networkFee: 1n,
+  }
+  assert.equal(expensiveGas(step, [from, to]), false)
+  assert.equal(expensiveGas({ ...step, networkFee: 60n }, [from, to]), true)
 })

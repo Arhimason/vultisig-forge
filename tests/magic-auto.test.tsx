@@ -149,6 +149,18 @@ it('checks fresh BSC contract price, gas and settings again before signing', asy
   grant.controller.abort()
   expect(await check(1n)).toBe(false)
 })
+it('requires manual review for an expensive gas leg, including after a price refresh', async () => {
+  const gas = { ...step, kind: 'gas', input: 100n, output: 81n }
+  const normal = { ...trade, steps: [gas] }
+  const high = { ...trade, steps: [{ ...gas, output: 80n }] }
+  expect(defaultChecked(normal, prefs)).toBe(true)
+  expect(eligible(high, prefs)).toBe(false)
+  expect(defaultChecked(high, prefs)).toBe(false)
+  const grant = authorize('test', entry.goal, normal, prefs)
+  expect(await checkBudget(grant, entry, normal, payload, 5n)).toBe(true)
+  tokenPrices.mockResolvedValueOnce({ '0xab': 1.1 })
+  expect(await checkBudget(grant, entry, normal, payload, 5n)).toBe(false)
+})
 it('binds the selected route and source amounts without counting turnover', async () => {
   const grant = authorize('test', entry.goal, trade, prefs)
   expect(eligible(trade, prefs)).toBe(true)

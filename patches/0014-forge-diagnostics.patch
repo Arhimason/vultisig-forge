@@ -404,10 +404,10 @@ index 6d727c8..da3b445 100644
  })
 diff --git a/core/ui/forgeDiagnostics.ts b/core/ui/forgeDiagnostics.ts
 new file mode 100644
-index 0000000..6bdff22
+index 0000000..d632c92
 --- /dev/null
 +++ b/core/ui/forgeDiagnostics.ts
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,222 @@
 +import { Chain } from '@vultisig/core-chain/Chain'
 +
 +const key = 'forgeDiagnostics'
@@ -444,6 +444,10 @@ index 0000000..6bdff22
 +  'invalid-response',
 +  'error',
 +  'no-route',
++  'amount-too-small',
++  'providers-failed',
++  'trading-halted',
++  'unsupported-pair',
 +  'unsupported',
 +  'stopped',
 +  'rejected',
@@ -499,6 +503,16 @@ index 0000000..6bdff22
 +    error.status <= 599
 +  )
 +    return `HTTP ${error.status}`
++  if (error && typeof error === 'object' && 'code' in error) {
++    if (
++      error.code === 'SWAP_AMOUNT_TOO_SMALL' ||
++      error.code === 'SWAP_AMOUNT_BELOW_MINIMUM'
++    )
++      return 'amount-too-small'
++    if (error.code === 'SWAP_NO_ROUTES_FOUND') return 'unsupported-pair'
++    if (error.code === 'SWAP_TRADING_HALTED') return 'trading-halted'
++    if (error.code === 'SWAP_ALL_PROVIDERS_FAILED') return 'providers-failed'
++  }
 +  if (!(error instanceof Error)) return 'error'
 +  if (error.message === 'Blockaid could not complete the transaction scan')
 +    return 'scan-error'

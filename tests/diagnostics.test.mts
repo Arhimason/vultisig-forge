@@ -74,6 +74,30 @@ test('scan failures, timeouts and HTTP errors stay distinct without exception te
   )
 })
 
+test('quote failures expose only known SDK categories', async () => {
+  await clearDiagnostics()
+  for (const [code, category] of [
+    ['SWAP_AMOUNT_TOO_SMALL', 'amount-too-small'],
+    ['SWAP_AMOUNT_BELOW_MINIMUM', 'amount-too-small'],
+    ['SWAP_ALL_PROVIDERS_FAILED', 'providers-failed'],
+    ['SWAP_NO_ROUTES_FOUND', 'unsupported-pair'],
+    ['SWAP_TRADING_HALTED', 'trading-halted'],
+    ['SWAP_private', 'error'],
+  ]) {
+    const error = Object.assign(new Error('private quote'), { code })
+    await assert.rejects(
+      observed('quote', 'Solana', async () => {
+        throw error
+      })
+    )
+    assert.match(
+      await diagnosticsReport(),
+      new RegExp('Solana quote ' + category)
+    )
+  }
+  assert.doesNotMatch(JSON.stringify(storage), /SWAP_|private/)
+})
+
 test('Blockaid queries preserve the network and discard service details', async t => {
   await clearDiagnostics()
   t.mock.method(globalThis, 'fetch', async (url: string) => {
