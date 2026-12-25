@@ -37,10 +37,10 @@ index 9497792..af1be2c 100644
      gap: 12px;
      padding-inline: 0;
 diff --git a/core/ui/vault/components/SwapPrompt.tsx b/core/ui/vault/components/SwapPrompt.tsx
-index 353315f..b215d43 100644
+index 353315f..6114bab 100644
 --- a/core/ui/vault/components/SwapPrompt.tsx
 +++ b/core/ui/vault/components/SwapPrompt.tsx
-@@ -2,6 +2,7 @@ import { useCoreNavigate } from '@core/ui/navigation/hooks/useCoreNavigate'
+@@ -2,14 +2,24 @@ import { useCoreNavigate } from '@core/ui/navigation/hooks/useCoreNavigate'
  import { useCore } from '@core/ui/state/core'
  import { ArrowsRotateCenterIcon } from '@lib/ui/icons/ArrowsRotateCenterIcon'
  import { StationArrowsRotateCenterIcon } from '@lib/ui/icons/StationFigmaIcons'
@@ -48,9 +48,34 @@ index 353315f..b215d43 100644
  import { VStack } from '@lib/ui/layout/Stack'
  import { Text } from '@lib/ui/text'
  import { useTranslation } from 'react-i18next'
-@@ -21,17 +22,20 @@ export const SwapPrompt = (state: CoreViewState<'swap'>) => {
+-import { useTheme } from 'styled-components'
++import styled, { useTheme } from 'styled-components'
+ 
+ import { CoreViewState } from '../../navigation/CoreView'
+ import { PrimaryActionWrapper } from './PrimaryActions.styled'
+ 
++const MagicAction = styled(PrimaryActionWrapper)`
++  background: #793de0;
++  color: white;
++
++  &:hover {
++    background: #9056ee;
++  }
++`
++
+ export const SwapPrompt = (state: CoreViewState<'swap'>) => {
+   const { t } = useTranslation()
+   const navigate = useCoreNavigate()
+@@ -17,21 +27,26 @@ export const SwapPrompt = (state: CoreViewState<'swap'>) => {
+   const { iconStyle } = useTheme()
+   const isExtension = client === 'extension'
+ 
++  const Action = state.magic ? MagicAction : PrimaryActionWrapper
++
+   return (
      <VStack alignItems="center" gap={8}>
-       <PrimaryActionWrapper
+-      <PrimaryActionWrapper
++      <Action
          $isExtension={isExtension}
 -        data-testid="vault-action-swap"
 +        data-testid={state.magic ? 'vault-action-magic' : 'vault-action-swap'}
@@ -65,7 +90,8 @@ index 353315f..b215d43 100644
          ) : (
            <ArrowsRotateCenterIcon />
          )}
-       </PrimaryActionWrapper>
+-      </PrimaryActionWrapper>
++      </Action>
        <Text color="shyExtra" size={12}>
 -        {t('swap')}
 +        {state.magic ? 'Magic' : t('swap')}

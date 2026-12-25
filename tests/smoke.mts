@@ -8,6 +8,7 @@ import {
   toHex,
 } from 'viem'
 import { chromium } from 'playwright'
+import qrcode from 'qrcode-generator'
 import { resolve } from 'node:path'
 import assert from 'node:assert/strict'
 import { createSeededVault } from './clients/extension/tests/e2e/helpers/seeded-vault.ts'
@@ -191,12 +192,102 @@ try {
     await page.setViewportSize({ width, height: 760 })
     const left = await shortcut.boundingBox()
     const right = await swap.boundingBox()
+    const purple = await shortcut.evaluate(
+      el => getComputedStyle(el).backgroundColor
+    )
+    assert.equal(purple, 'rgb(121, 61, 224)')
+    assert.notEqual(
+      purple,
+      await swap.evaluate(el => getComputedStyle(el).backgroundColor)
+    )
     const end = await page.getByTestId('vault-action-receive').boundingBox()
     assert.ok(left && right && end)
     assert.ok(
       left.x + left.width <= right.x && left.y === right.y && end.y === left.y
     )
   }
+  const recipient = '0x74aab10000000000000000000000000000000001'
+  await shortcut.click({ trial: true })
+  const invoiceTab = await context.newPage()
+  await invoiceTab.route('https://invoice.test/**', route =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: `<section>Choose 5 USDC or 10 USDT on Polygon</section>
+        <section><h1>Invoice</h1><p id="sum">Send exactly 0.125 ETH</p>
+        <span>28:35 left</span><p>Network: Ethereum. Do not send this invoice on Polygon.</p>
+        <div style="overflow-wrap:anywhere">${recipient}</div>
+        <div hidden>Pay 2 USDC on Base</div><div id="code"></div>
+        <label>Transaction reference, if confirmation is delayed<input></label></section>
+        <section>History: 2 ETH Paid, 6 USDT Expired</section>`,
+    })
+  )
+  await invoiceTab.goto('https://invoice.test/pay?private')
+  const enter = async () => {
+    await invoiceTab.bringToFront()
+    await shortcut.evaluate(button => button.click())
+    await magic.getByPlaceholder('0.00').waitFor()
+  }
+  const home = async () => {
+    await page.evaluate(() => chrome.storage.local.remove('persistedView'))
+    await page.reload()
+    await shortcut.waitFor()
+  }
+  await enter()
+  const detected = magic.getByTestId('magic-invoice')
+  await detected.waitFor()
+  assert.equal(
+    await detected.innerText(),
+    'Invoice from · https://invoice.test'
+  )
+  assert.equal(await magic.locator('textarea').inputValue(), recipient)
+  assert.equal(await magic.getByPlaceholder('0.00').inputValue(), '0.125')
+  const launch = magic.getByText('Start route')
+  await launch.waitFor()
+  await invoiceTab
+    .locator('#sum')
+    .evaluate(el => (el.textContent = 'Pay 0.2 ETH'))
+  await launch.evaluate(button => button.click())
+  await magic.getByText(/Could not verify this invoice/).waitFor()
+  assert.equal(
+    await page.getByRole('dialog', { name: /send overview/i }).count(),
+    0
+  )
+  // An extension opened as a test tab lacks the toolbar gesture for activeTab.
+  // Supply the fixture pixels only. The content script and ZXing run normally.
+  const withQR = async (address: string) => {
+    await home()
+    const qr = qrcode(0, 'M')
+    qr.addData(address)
+    qr.make()
+    await invoiceTab
+      .locator('#code')
+      .evaluate((el, svg) => (el.innerHTML = svg), qr.createSvgTag(5, 20))
+    await invoiceTab.bringToFront()
+    const pixels = await invoiceTab.screenshot()
+    await page.evaluate(
+      data => {
+        chrome.tabs.captureVisibleTab = async () => data
+      },
+      'data:image/png;base64,' + pixels.toString('base64')
+    )
+    await enter()
+  }
+  await withQR(recipient)
+  await detected.filter({ hasText: /QR/ }).waitFor()
+  await launch.waitFor()
+  assert.equal(await magic.getByPlaceholder('0.00').inputValue(), '0.2')
+  await withQR(recipient.slice(0, -1) + '2')
+  // Allow the full 4.5 s scan deadline before asserting a negative result.
+  await page.waitForTimeout(4600)
+  assert.equal(await detected.count(), 0)
+  assert.equal(await magic.getByPlaceholder('0.00').inputValue(), '')
+  assert.equal(await magic.locator('textarea').inputValue(), '')
+  await invoiceTab.close()
+  await page.bringToFront()
+  await home()
+  console.log(
+    'Purple Magic, active invoice, changed amount and matching/conflicting QR OK'
+  )
   await shortcut.click()
   await magic.getByPlaceholder('0.00').waitFor()
   console.log('Magic left of Swap on home, direct entry at popup width OK')
@@ -215,7 +306,6 @@ try {
   await compare.click()
   await magic.getByText('Your target balance is available.').waitFor()
   await magic.getByText('Pay an address').click()
-  const recipient = '0x74aab10000000000000000000000000000000001'
   await magic.locator('textarea').fill(recipient)
   await compare.click()
   const start = magic.getByText('Start route')

@@ -93,11 +93,16 @@ function Prompt({ swapQuote }) {
     </button>
   )
 }
-const setup = (swap = false, stale = false) => {
+const setup = (swap = false, stale = false, invoice = false) => {
   const entry = {
     id: 'initial',
     phase: 'review',
-    goal: { pay: true, address: 'dest', asset: key(from) },
+    goal: {
+      pay: true,
+      address: 'dest',
+      asset: key(from),
+      source: invoice ? { tab: 1 } : undefined,
+    },
     leg: {
       from: { asset: key(from), chain: 'Ethereum' },
       input: '10',
@@ -124,6 +129,7 @@ const setup = (swap = false, stale = false) => {
   render(
     <Review
       scope="task"
+      checkInvoice={async () => false}
       entry={entry}
       step={step}
       from={from}
@@ -166,3 +172,12 @@ it('a stale tab cannot sign', async () => {
   await screen.findByText('blocked')
   expect(store.task.id).toEqual('other')
 })
+it.each([true, false])(
+  'an invoice change blocks signing (swap %s)',
+  async swap => {
+    const { store } = setup(swap, false, true)
+    await screen.findByText('blocked')
+    expect(screen.queryByText('mock broadcast')).toBeNull()
+    expect(store.task.phase).toEqual('review')
+  }
+)

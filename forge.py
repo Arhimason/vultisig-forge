@@ -136,6 +136,7 @@ def build(pin, trial, live):
         run_test(src, "fees.test.mjs", options=["--test"])
         run_test(src, "solana-quotes.test.mjs", options=["--test"])
         run_test(src, "magic.test.mts", options=["--test"])
+        run_test(src, "invoice.test.mts", options=["--import", "tsx", "--test"])
         run_test(src, "magic-review.test.tsx", options=["node_modules/vitest/vitest.mjs", "run"],
                  directory="core/ui/vault/swap/magic")
         run_test(src, "home-total.test.mts", options=["--import", "tsx", "--test"])

@@ -1,0 +1,810 @@
+diff --git a/clients/extension/src/content/index.ts b/clients/extension/src/content/index.ts
+index e54c528..d77aa7f 100644
+--- a/clients/extension/src/content/index.ts
++++ b/clients/extension/src/content/index.ts
+@@ -1,6 +1,8 @@
+ import { runBackgroundEventsContentAgent } from '@core/inpage-provider/background/events/content'
+ import { runBridgeContentAgent } from '@lib/extension/bridge/content'
+ 
++import { listenForInvoice } from './invoice'
++
+ // On Chrome, `inpage.js` is loaded as a separate `world: "MAIN"` content
+ // script (see manifest.json) so the browser injects it at document_start,
+ // before any page script runs. Dynamically appending a <script
+@@ -36,6 +38,7 @@ if (__IS_FIREFOX_EXTENSION_BUILD__) {
+ try {
+   runBridgeContentAgent()
+   runBackgroundEventsContentAgent()
++  listenForInvoice()
+ } catch (error) {
+   console.error('Error setting up extension communications:', error)
+ }
+diff --git a/clients/extension/src/content/invoice.ts b/clients/extension/src/content/invoice.ts
+new file mode 100644
+index 0000000..1e482a6
+--- /dev/null
++++ b/clients/extension/src/content/invoice.ts
+@@ -0,0 +1,109 @@
++// No page listeners, clipboard or background polling. Only Magic can request
++// a snapshot, via an extension message targeted at the top frame.
++export function listenForInvoice() {
++  if (window !== top || location.protocol !== 'https:') return
++  let url = location.href
++  let documentKey = crypto.randomUUID()
++  chrome.runtime.onMessage.addListener((message, sender, respond) => {
++    if (
++      message !== 'forge.magic.invoice' ||
++      sender.id !== chrome.runtime.id ||
++      sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('index.html') ||
++      document.visibilityState !== 'visible' ||
++      !document.body
++    )
++      return
++    if (url !== location.href) {
++      url = location.href
++      documentKey = crypto.randomUUID()
++    }
++    respond(snapshot(documentKey))
++  })
++}
++
++function snapshot(documentKey: string) {
++  const groups = new Map<Element, number>()
++  const rows: { text: string; x: number; y: number; group?: number }[] = []
++  const links = new Set<string>()
++  let media = false
++  let size = 0
++  const walker = document.createTreeWalker(
++    document.body,
++    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT
++  )
++  const range = document.createRange()
++  let visited = 0
++  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
++    if (++visited > 8000) return
++    const el = node instanceof Element ? node : node.parentElement
++    if (
++      !el ||
++      el.closest(
++        'script,style,noscript,template,[hidden],[aria-hidden="true"],[contenteditable],textarea,select'
++      )
++    )
++      continue
++    const literal = node instanceof Text
++    const field =
++      el instanceof HTMLInputElement &&
++      el.readOnly &&
++      ['text', 'number', 'url'].includes(el.type)
++    const text = (
++      node instanceof Text ? node.data : field ? el.value : ''
++    ).trim()
++    if (!text && !el.matches('a[href],img,svg,canvas,iframe,[role=img]'))
++      continue
++    if (
++      !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
++    )
++      continue
++    if (literal) range.selectNodeContents(node)
++    const rect = literal
++      ? range.getBoundingClientRect()
++      : el.getBoundingClientRect()
++    const { width, height, left, top } = rect
++    const x = Math.round(left + width / 2)
++    const y = Math.round(top + height / 2)
++    if (
++      width < 1 ||
++      height < 1 ||
++      x < 0 ||
++      x >= innerWidth ||
++      y < 0 ||
++      y >= innerHeight
++    )
++      continue
++    const hit = document.elementFromPoint(x, y)
++    if (!hit || !el.contains(hit)) continue
++    if (
++      el.matches('img,svg,canvas,iframe,[role=img]') &&
++      Math.min(width, height) >= 64
++    )
++      media = true
++    if (
++      el instanceof HTMLAnchorElement &&
++      /^(bitcoin|ethereum|solana):/i.test(el.protocol)
++    ) {
++      if (el.href.length > 1024) return
++      links.add(el.href)
++      if (links.size > 1) return
++    }
++    if (!text) continue
++    const style = getComputedStyle(el)
++    if (parseFloat(style.fontSize) < 8 || style.color === 'rgba(0, 0, 0, 0)')
++      continue
++    size += text.length
++    if (size > 16000 || rows.length >= 350) return
++    const container = el.closest(
++      'section,article,dialog,fieldset,[role="dialog"],[role="region"],.card,.invoice,.payment'
++    )
++    if (container && !groups.has(container)) groups.set(container, groups.size)
++    rows.push({
++      text,
++      x,
++      y,
++      group: container ? groups.get(container) : undefined,
++    })
++  }
++  return { documentKey, rows, links: [...links], media }
++}
+diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
+index e9c5df7..ea03a91 100644
+--- a/core/ui/vault/swap/magic/Magic.tsx
++++ b/core/ui/vault/swap/magic/Magic.tsx
+@@ -34,6 +34,7 @@ import { Asset, display, key, parseAmount, usd } from './plan'
+ import { deadline, readBalance, search } from './portfolio'
+ import { label, Receipt } from './Receipt'
+ import { Review, ReviewInput } from './Review'
++import { invoiceCurrent, scanInvoice } from './scanInvoice'
+ import { changePending, Goal, Leg, Pending, readPending } from './session'
+ import { track } from './track'
+ 
+@@ -105,8 +106,50 @@ export function Magic() {
+     }
+   }, [scope, c.error])
+ 
++  const touched = useRef(false)
++  const auto = useRef(false)
++  const scan = useEffectEvent(async (signal: AbortSignal) => {
++    const invoice = await deadline(scanInvoice(coins), 4500)
++    if (!invoice || signal.aborted || touched.current) return
++    const coin = coins.find(a => key(a) === invoice.asset)
++    if (
++      !coin ||
++      validateSendReceiver({
++        receiverAddress: invoice.address,
++        chain: coin.chain,
++        senderAddress: coin.address,
++        walletCore,
++        t,
++      })
++    )
++      return
++    auto.current = true
++    setGoal({ ...goal, ...invoice })
++  })
++  useEffect(() => {
++    if (!loaded || pending || touched.current || goal.source) return
++    const task = new AbortController()
++    void scan(task.signal).catch(() => undefined)
++    return () => task.abort()
++  }, [loaded, pending, goal.source, scope])
++  const calculate = useEffectEvent(() => void run())
++  useEffect(() => {
++    if (!auto.current || !goal.source || prices.isPending) return
++    auto.current = false
++    calculate()
++  }, [goal.source, prices.isPending])
++  function touch() {
++    touched.current = true
++    auto.current = false
++  }
+   function edit(change: Partial<Goal>) {
+-    setGoal({ ...goal, ...change })
++    touch()
++    const manual =
++      'address' in change ||
++      'asset' in change ||
++      'value' in change ||
++      (change.pay !== undefined && change.pay !== goal.pay)
++    setGoal({ ...goal, ...change, source: manual ? undefined : goal.source })
+     setResult(undefined)
+     setError('')
+     select(0)
+@@ -127,6 +170,7 @@ export function Magic() {
+     setError(c.session)
+   }
+   async function clear() {
++    touch()
+     await save(pending)
+     if (pending?.phase === 'done') edit({ value: '', address: '' })
+   }
+@@ -207,12 +251,23 @@ export function Magic() {
+     }
+   }
+ 
++  function checkInvoice() {
++    return deadline(invoiceCurrent(goal, coins), 4500).catch(() => false)
++  }
+   async function prepare(
+     value: Result,
+     index: number,
+     task: AbortController,
+     prev?: Pending
+   ) {
++    if (goal.source && !(await checkInvoice())) {
++      if (!task.signal.aborted) {
++        setResult(undefined)
++        setError(c.expired)
++      }
++      return
++    }
++    task.signal.throwIfAborted()
+     const step = value.plans[index].steps[0]
+     const { dest, fee, sendGas, assets } = value
+     const history = prev?.history ?? []
+@@ -363,6 +418,7 @@ export function Magic() {
+       <Review
+         {...review}
+         scope={scope}
++        checkInvoice={checkInvoice}
+         update={update}
+         fail={fail}
+         close={() => {
+@@ -376,7 +432,12 @@ export function Magic() {
+     <PageContent scrollable data-testid="magic">
+       <Body>
+         {loaded && !pending && (
+-          <fieldset disabled={busy} inert={busy}>
++          <fieldset
++            disabled={busy}
++            inert={busy}
++            onPointerDownCapture={touch}
++            onKeyDownCapture={touch}
++          >
+             <div className="mode">
+               {[true, false].map(pay => (
+                 <button
+@@ -494,7 +555,15 @@ export function Magic() {
+             </details>
+           </fieldset>
+         )}
+-        <div ref={status}>{error && <p role="alert">{error}</p>}</div>
++        <div ref={status}>
++          {goal.source && pending?.phase !== 'done' && (
++            <small data-testid="magic-invoice">
++              {c.invoice} · <bdi>{goal.source.origin}</bdi>
++              {goal.source.qr && ' · QR'}
++            </small>
++          )}
++          {error && <p role="alert">{error}</p>}
++        </div>
+         {pending && !busy ? (
+           <>
+             {pending.phase === 'done' ? (
+diff --git a/core/ui/vault/swap/magic/Review.tsx b/core/ui/vault/swap/magic/Review.tsx
+index c34ca54..3616c4d 100644
+--- a/core/ui/vault/swap/magic/Review.tsx
++++ b/core/ui/vault/swap/magic/Review.tsx
+@@ -35,6 +35,7 @@ export type ReviewInput = {
+   close: () => void
+   update: (p: Pending) => void
+   fail: () => void
++  checkInvoice: () => Promise<boolean>
+ }
+ 
+ // The normal wallet prompts push 'keysign' onto this local stack. Neither
+@@ -101,7 +102,15 @@ function ReviewBody(props: ReviewInput) {
+   )
+ }
+ 
+-function Sign({ entry, scope, update, close, fail, step }: ReviewInput) {
++function Sign({
++  entry,
++  scope,
++  update,
++  close,
++  fail,
++  step,
++  checkInvoice,
++}: ReviewInput) {
+   const [{ keysignPayload, swapQuote }] = useCoreViewState<'keysign'>()
+   const c = useMagicCopy()
+   const walletCore = useAssertWalletCore()
+@@ -153,6 +162,7 @@ function Sign({ entry, scope, update, close, fail, step }: ReviewInput) {
+             ).catch(() => undefined)
+           : undefined,
+       ])
++      if (goal.source && !(await checkInvoice())) throw Error()
+       if (
+         step &&
+         (balance !== step.to.balance ||
+@@ -174,7 +184,16 @@ function Sign({ entry, scope, update, close, fail, step }: ReviewInput) {
+       setLocked(signing)
+     }
+     void claim().catch(() => block(true))
+-  }, [entry, keysignPayload, scope, step, swapQuote, publicKey, walletCore])
++  }, [
++    entry,
++    keysignPayload,
++    scope,
++    step,
++    swapQuote,
++    publicKey,
++    walletCore,
++    checkInvoice,
++  ])
+   if (blocked) return <button onClick={close}>{c.changed}</button>
+   if (!locked) return null
+   return (
+diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
+index ebf4a71..265f452 100644
+--- a/core/ui/vault/swap/magic/copy.ts
++++ b/core/ui/vault/swap/magic/copy.ts
+@@ -1,6 +1,9 @@
+ import { useTranslation } from 'react-i18next'
+ 
+ const en = {
++  invoice: 'Invoice from',
++  expired:
++    'Could not verify this invoice. Check the payment page and reopen Magic.',
+   surplus: 'Any excess stays in your wallet.',
+   fast: 'Quick',
+   deep: 'Extended',
+@@ -61,6 +64,9 @@ const en = {
+     'Exclude assets you want to keep. Network fees may still require native coins.',
+ }
+ const ru: typeof en = {
++  invoice: 'Счёт со страницы',
++  expired:
++    'Не удалось сверить счёт. Проверьте страницу оплаты и откройте Magic заново.',
+   surplus: 'Излишек останется у вас.',
+   fast: 'Быстрый',
+   deep: 'Расширенный',
+diff --git a/core/ui/vault/swap/magic/invoice.ts b/core/ui/vault/swap/magic/invoice.ts
+new file mode 100644
+index 0000000..7075b24
+--- /dev/null
++++ b/core/ui/vault/swap/magic/invoice.ts
+@@ -0,0 +1,339 @@
++import { Chain, EvmChain } from '@vultisig/core-chain/Chain'
++import { getEvmNumericChainId } from '@vultisig/core-chain/chains/evm/chainInfo'
++import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
++import { chainFeeCoin } from '@vultisig/core-chain/coin/chainFeeCoin'
++import { knownTokens } from '@vultisig/core-chain/coin/knownTokens'
++
++import { display, key, parseAmount } from './plan'
++
++export type Snapshot = {
++  documentKey: string
++  rows: { text: string; x: number; y: number; group?: number }[]
++  links: string[]
++  media: boolean
++}
++
++type Request = {
++  chain: Chain
++  address: string
++  id?: string
++  amount?: string
++  atoms?: bigint
++}
++
++const networkNames = new Map<string, Chain>([
++  ...Object.values(Chain).map((chain): [string, Chain] => [
++    chain.toLowerCase(),
++    chain,
++  ]),
++  ['bnb smart chain', Chain.BSC],
++  ['bnb chain', Chain.BSC],
++  ['binance smart chain', Chain.BSC],
++  ['bep20', Chain.BSC],
++  ['bep-20', Chain.BSC],
++  ['trc20', Chain.Tron],
++  ['trc-20', Chain.Tron],
++  ['arbitrum one', Chain.Arbitrum],
++  ['polygon pos', Chain.Polygon],
++  ['the open network', Chain.Ton],
++])
++const networks = new RegExp(
++  '\\b(' +
++    [...networkNames.keys()].sort((a, b) => b.length - a.length).join('|') +
++    ')\\b',
++  'gi'
++)
++const symbols = new Set([
++  'USDC',
++  'USDT',
++  'DAI',
++  'WBTC',
++  'WETH',
++  'BUSD',
++  'FDUSD',
++  'PYUSD',
++  'USDE',
++  ...Object.values(chainFeeCoin).map(a => a.ticker.toUpperCase()),
++])
++const addressPattern =
++  /(?<![\w-])(?:0x[a-fA-F0-9]{40}|(?:bc1|ltc1)[a-zA-Z0-9]{22,87}|[EU]Q[\w-]{46}|[a-z]{2,12}1[a-z0-9]{32,64}|[1-9A-HJ-NP-Za-km-z]{26,55})(?![\w-])/g
++const sameId = (a = '', b = '') =>
++  a.startsWith('0x') ? a.toLowerCase() === b.toLowerCase() : a === b
++
++// Only data-only, single-recipient payments. Never follow a URL, request a
++// transaction, or silently drop required merchant instructions.
++function paymentUri(raw: string): Request | undefined {
++  if (
++    raw.length > 1024 ||
++    !/^(bitcoin|solana|ethereum):[^?#\s]+(?:\?[^?#\s]+)?$/i.test(raw)
++  )
++    return
++  const url = new URL(raw)
++  const params = url.searchParams
++  const keys = [...params.keys()]
++  if (new Set(keys).size !== keys.length) return
++  const address = url.pathname
++  if (url.protocol === 'bitcoin:' || url.protocol === 'solana:') {
++    const sol = url.protocol === 'solana:'
++    const allowed = [
++      'amount',
++      'label',
++      'message',
++      ...(sol ? ['spl-token'] : []),
++    ]
++    if (
++      keys.some(k => !allowed.includes(k)) ||
++      !/^[a-zA-Z0-9]{26,90}$/.test(address)
++    )
++      return
++    const amount = params.get('amount') ?? undefined
++    if (amount !== undefined && !/^\d+(?:\.\d+)?$/.test(amount)) return
++    const id = params.get('spl-token') ?? undefined
++    if (id !== undefined && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(id)) return
++    return { chain: sol ? Chain.Solana : Chain.Bitcoin, address, id, amount }
++  }
++  const match =
++    /^(?:pay-)?(0x[\da-fA-F]{40})@([1-9]\d{0,8})(\/transfer)?$/.exec(address)
++  if (!match) return
++  const chain = Object.values(EvmChain).find(
++    a => String(getEvmNumericChainId(a)) === match[2]
++  )
++  const token = Boolean(match[3])
++  if (!chain || keys.length !== (token ? 2 : 1)) return
++  const recipient = token ? params.get('address') : match[1]
++  const value = params.get(token ? 'uint256' : 'value')
++  if (!recipient || !/^0x[\da-fA-F]{40}$/.test(recipient) || !value) return
++  const decimal = /^(\d{1,78})(?:\.(\d{1,78}))?(?:[eE]\+?(\d{1,2}))?$/.exec(
++    value
++  )
++  if (!decimal) return
++  const fraction = decimal[2] ?? ''
++  const places = Number(decimal[3] ?? 0) - fraction.length
++  if (places < 0) return
++  const atoms = BigInt(decimal[1] + fraction) * 10n ** BigInt(places)
++  if (!atoms || atoms >= 2n ** 256n) return
++  return { chain, address: recipient, id: token ? match[1] : undefined, atoms }
++}
++
++function only<T>(items: T[]) {
++  if (new Set(items).size > 1) throw Error('ambiguous')
++  return items[0]
++}
++
++function extract(page: Snapshot, qr: string[], coins: AccountCoin[]) {
++  const requests = [...page.links]
++  const addresses: string[] = []
++  if (qr.length > 1) return
++  for (const code of qr) {
++    if (code.includes(':')) requests.push(code)
++    else if (code.match(addressPattern)?.[0] === code) addresses.push(code)
++    else return
++  }
++  // Exclude presets and old receipts only when all visible destinations
++  // belong to one payment block. Never pick one of two different addresses.
++  const anchors = page.rows.filter(row => row.text.match(addressPattern))
++  const group = anchors[0]?.group
++  const card =
++    group !== undefined && anchors.every(row => row.group === group)
++      ? page.rows.filter(row => row.group === group)
++      : []
++  const rows = card.some(row =>
++    /\b(send|pay|invoice|payment|amount)\b|оплат|отправ|сумм/i.test(row.text)
++  )
++    ? card
++    : page.rows
++  const join = (items: Snapshot['rows']) =>
++    items
++      .map(row => row.text)
++      .join(' ')
++      .replace(/\s+/g, ' ')
++  // A merchant asking for the transaction ID after a delay is not
++  // requesting a reference to be included in the transfer.
++  const instructions = join(page.rows).replace(
++    /\btransaction reference,?\s+(?:if|when)\s+(?:the )?(?:confirmation|payment) is delayed\b/gi,
++    ' '
++  )
++  if (
++    /[\u200b-\u200f\u202a-\u202e\u2066-\u2069]|\bmemo\b|\btag\b|destination[-_ ]?tag|\breference\b|payment[-_ ]?id|мемо|(?:^|\s)т[еэ]г(?![а-я])|комментарий|идентификатор платежа|testnet|devnet/i.test(
++      instructions
++    )
++  )
++    return
++  const visible = join(rows)
++  if (
++    /expired|cancelled|canceled|\bpaid\b|payment (?:complete|received)|ист[её]к|отмен[её]н|оплачен|(?<![\d:])(?:00:)?00:00(?![\d:])/i.test(
++      visible
++    )
++  )
++    return
++  const text = visible.replace(
++    /\b(?:ethereum|solana|bitcoin):[^\s]+/gi,
++    uri => {
++      requests.push(uri)
++      return ' '
++    }
++  )
++  const uri = only(requests)
++  const request = uri ? paymentUri(uri) : undefined
++  if (uri && !request) return
++  if (
++    !request &&
++    !qr.length &&
++    !/(?:\b(pay|payment|send|invoice|recipient|amount|deposit|address)\b|оплат|перев[ео]д|отправ|получател|адрес|сумм)/i.test(
++      text
++    )
++  )
++    return
++
++  const matches = text.match(addressPattern) ?? []
++  addresses.push(...matches)
++  if (request) addresses.push(request.address)
++  const address = addresses[0]
++  if (!address || addresses.some(a => !sameId(a, address))) return
++  if (/[a-z0-9]{4,}(?:…|\.{2,})[a-z0-9]{2,}/i.test(text)) return
++  const body = text
++    .replace(addressPattern, ' ')
++    .replace(/\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b/g, ' | ')
++    .replace(/\bbnb (?:smart )?chain\b/gi, 'BSC')
++  if (/0x[\da-f]+|¤|\b(?:base fee|base price|near you)\b/i.test(body)) return
++  const chains: Chain[] = []
++  const forbidden = new Set<Chain>()
++  for (const match of body.matchAll(networks)) {
++    const network = networkNames.get(match[0].toLowerCase())
++    if (!network) continue
++    const prefix = body.slice(0, match.index)
++    if (
++      /(?:\b(?:do not|don't|never) (?:send|pay|use|transfer)(?: (?:this |the )?(?:invoice|payment|funds|tokens))?(?: on| via| to| over)?|не (?:отправляйте|платите|используйте)(?: в сети| через)?)\s+$/i.test(
++        prefix
++      )
++    )
++      forbidden.add(network)
++    else chains.push(network)
++  }
++  if (request) chains.push(request.chain)
++  if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(address)) chains.push(Chain.Tron)
++  if (/^bc1/.test(address)) chains.push(Chain.Bitcoin)
++  const tickers = new Set([
++    ...symbols,
++    ...coins.map(c => c.ticker.toUpperCase()),
++  ])
++  const words = body.match(/\b[a-z][a-z0-9]{1,12}\b/gi) ?? []
++  const ticker = only(
++    words.map(w => w.toUpperCase()).filter(w => tickers.has(w))
++  )
++  if (ticker === 'BTC') chains.push(Chain.Bitcoin)
++  if (ticker === 'SOL') chains.push(Chain.Solana)
++  const chain = only(chains)
++  if (
++    !chain ||
++    forbidden.has(chain) ||
++    (/\berc-?20\b/i.test(body) && chain !== Chain.Ethereum)
++  )
++    return
++  if (!request && !ticker) return
++  const candidates = coins.filter(
++    c =>
++      c.chain === chain &&
++      (!ticker || c.ticker.toUpperCase() === ticker) &&
++      (!request || sameId(c.id, request.id))
++  )
++  if (candidates.length !== 1) return
++  const coin = candidates[0]
++  const trusted = [chainFeeCoin[chain], ...knownTokens[chain]].filter(
++    a =>
++      a.ticker.toUpperCase() === coin.ticker.toUpperCase() &&
++      (!request || sameId(a.id, request.id))
++  )
++  if (
++    trusted.length !== 1 ||
++    !sameId(trusted[0].id, coin.id) ||
++    trusted[0].decimals !== coin.decimals ||
++    coins.some(c => sameId(c.address, address) || sameId(c.id, address))
++  )
++    return
++  if (!/^[A-Z0-9]{2,12}$/i.test(coin.ticker)) return
++  const marker = new RegExp('\\b' + coin.ticker + '\\b', 'gi')
++  const marked = body.replace(marker, '¤')
++  // A single displayed price may be repeated. Never take a suffix of a
++  // grouped, signed, fiat or scientific number as the payable amount.
++  const explicit = /(?:send exactly|amount to pay|к оплате)\s*:?\s*\d/i.test(
++    body
++  )
++  const numbers: string[] = []
++  const amounts: bigint[] = []
++  for (const m of marked.matchAll(/(?<![\w.,])\d[\d.,]*/g)) {
++    const raw = m[0]
++    const before = marked.slice(0, m.index).trimEnd()
++    const after = marked.slice(m.index + raw.length).trimStart()
++    const tagged = after.startsWith('¤') || /¤\s*:?$/.test(before)
++    const labelled =
++      /(?:\bamount(?: to (?:pay|send))?|\bsend(?: exactly)?|\bpay|к оплате|сумма(?: платежа)?)\s*:?$/i.test(
++        before
++      )
++    if (!tagged && !labelled) continue
++    if (
++      explicit &&
++      /(?:minimum(?: deposit)?|maximum|fee|balance|баланс|минимум|комиссия)\s*:?\s*¤?$/i.test(
++        before
++      )
++    )
++      continue
++    if (
++      !tagged &&
++      /^[A-Z]{2,10}\b/.test(after) &&
++      !networkNames.has(after.split(' ')[0].toLowerCase())
++    )
++      return
++    if (
++      /^\d{1,3},\d{3}$/.test(raw) ||
++      /(?:[+\-−$€£≈'’]|\b\d+)$/.test(before) ||
++      /^(?:[\d%'’]|[eE][-+]?\d|USD\b|EUR\b|RUB\b|[$€£])/.test(after) ||
++      /(?:minimum|maximum|fee|balance|баланс|минимум|комиссия)\s*:?$/i.test(
++        before
++      )
++    )
++      return
++    numbers.push(raw)
++    amounts.push(parseAmount(raw, coin.decimals))
++  }
++  if (request?.amount !== undefined)
++    amounts.push(parseAmount(request.amount, coin.decimals))
++  if (request?.atoms !== undefined) amounts.push(request.atoms)
++  const amount = only(amounts)
++  if (
++    !amount ||
++    (numbers.length > 0 &&
++      /minimum|maximum|\bfee\b|balance|баланс|миним|комисс|≈/i.test(body) &&
++      !explicit)
++  )
++    return
++  if (matches.length && numbers.length) {
++    const near = rows.filter(
++      row =>
++        row.text.includes(address) ||
++        /\b(?:network|chain)\b|сеть/i.test(row.text) ||
++        row.text.toUpperCase().includes(coin.ticker.toUpperCase()) ||
++        numbers.some(n => row.text.includes(n))
++    )
++    const xs = near.map(r => r.x),
++      ys = near.map(r => r.y)
++    if (
++      Math.max(...xs) - Math.min(...xs) > 850 ||
++      Math.max(...ys) - Math.min(...ys) > 700
++    )
++      return
++  }
++  return { asset: key(coin), address, value: display(coin, amount) }
++}
++
++export function detectInvoice(
++  page: Snapshot,
++  qr: string[],
++  coins: AccountCoin[]
++) {
++  try {
++    return extract(page, qr, coins)
++  } catch {
++    return undefined
++  }
++}
+diff --git a/core/ui/vault/swap/magic/scanInvoice.ts b/core/ui/vault/swap/magic/scanInvoice.ts
+new file mode 100644
+index 0000000..ba0ac06
+--- /dev/null
++++ b/core/ui/vault/swap/magic/scanInvoice.ts
+@@ -0,0 +1,97 @@
++import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
++
++import { detectInvoice, Snapshot } from './invoice'
++import type { Goal } from './session'
++
++async function activeTab() {
++  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
++  if (
++    !tab?.id ||
++    !tab.url?.startsWith('https://') ||
++    tab.pendingUrl ||
++    tab.status !== 'complete'
++  )
++    return
++  return { id: tab.id, windowId: tab.windowId, url: tab.url }
++}
++
++async function codes(windowId: number) {
++  // Opening a side panel may not grant activeTab for this particular tab.
++  // Only fall back to visible text if Chrome denied capture. A previously
++  // verified QR is still required by invoiceCurrent on subsequent checks.
++  const png = await chrome.tabs
++    .captureVisibleTab(windowId, { format: 'png' })
++    .catch((error: unknown) => {
++      if (error instanceof Error && /activeTab|<all_urls>/.test(error.message))
++        return
++      throw error
++    })
++  if (!png) return []
++  const [{ initZxing }, { readBarcodes }] = await Promise.all([
++    import('../../../qr/utils/readQrCode'),
++    import('zxing-wasm/reader'),
++  ])
++  await initZxing()
++  const image = await (await fetch(png)).blob()
++  const results = await readBarcodes(image, {
++    formats: ['QRCode'],
++    tryHarder: true,
++    maxNumberOfSymbols: 3,
++  })
++  return results.map(r => r.text)
++}
++
++// No content, screenshots or URL parameters in session storage. Re-read
++// both the DOM and QR evidence from the same active document before signing.
++export async function scanInvoice(
++  coins: AccountCoin[],
++  expected?: Goal['source']
++) {
++  const tab = await activeTab()
++  if (!tab || (expected && expected.tab !== tab.id)) return
++  const read = (): Promise<Snapshot | undefined> =>
++    chrome.tabs.sendMessage(tab.id, 'forge.magic.invoice', { frameId: 0 })
++  const first = await read()
++  if (!first || (expected && expected.documentKey !== first.documentKey)) return
++  const qr = first.media ? await codes(tab.windowId) : []
++  const match = detectInvoice(first, qr, coins)
++  if (!match) return
++  const last = await read()
++  const current = await activeTab()
++  if (
++    !last ||
++    current?.id !== tab.id ||
++    current.url !== tab.url ||
++    last.documentKey !== first.documentKey ||
++    first.media !== last.media
++  )
++    return
++  const check = detectInvoice(last, qr, coins)
++  if (
++    !check ||
++    check.asset !== match.asset ||
++    check.address !== match.address ||
++    check.value !== match.value
++  )
++    return
++  const source = {
++    tab: tab.id,
++    documentKey: first.documentKey,
++    origin: new URL(tab.url).origin,
++    qr: qr.length > 0,
++  }
++  return { ...match, source }
++}
++
++export async function invoiceCurrent(goal: Goal, coins: AccountCoin[]) {
++  if (!goal.source) return true
++  const now = await scanInvoice(coins, goal.source)
++  return (
++    !!now &&
++    now.source.origin === goal.source.origin &&
++    now.source.qr === goal.source.qr &&
++    now.asset === goal.asset &&
++    now.address === goal.address &&
++    now.value === goal.value
++  )
++}
+diff --git a/core/ui/vault/swap/magic/session.ts b/core/ui/vault/swap/magic/session.ts
+index 85439ba..b20f71e 100644
+--- a/core/ui/vault/swap/magic/session.ts
++++ b/core/ui/vault/swap/magic/session.ts
+@@ -1,6 +1,7 @@
+ import type { Chain } from '@vultisig/core-chain/Chain'
+ import type { TxStatusResult } from '@vultisig/core-chain/tx/status/resolver'
+ export type Goal = {
++  source?: { tab: number; documentKey: string; origin: string; qr: boolean }
+   asset: string
+   value: string
+   address: string

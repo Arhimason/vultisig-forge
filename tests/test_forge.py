@@ -76,6 +76,7 @@ class ForgeTests(unittest.TestCase):
             "0007-skip-transfer-checkboxes",
             "0008-solana-swap-quotes",
             "0009-magic-payments",
+            "0010-magic-invoice",
         ])
 
     def test_patch_conflict_records_first_failure(self):
