@@ -57,8 +57,8 @@ class ForgeTests(unittest.TestCase):
         self.pack()
         manifest = self.target / "extension/manifest.json"
         data = json.loads(manifest.read_text())
-        self.assertEqual(data["version_name"], "v1.0.0-forge.4")
-        self.assertEqual(data["version"], "1.0.0.4")
+        self.assertEqual(data["version_name"], "v1.0.0-forge.6")
+        self.assertEqual(data["version"], "1.0.0.6")
         forge.dump(manifest, dict(data, version="0.2.1"))
         with self.assertRaisesRegex(ValueError, "Forge version"):
             verify.verify(self.target, self.pin, {})
@@ -92,6 +92,8 @@ class ForgeTests(unittest.TestCase):
             "0013-blockaid-token-value",
             "0014-forge-diagnostics",
             "0015-vault-setup-fallback",
+            "0016-rive-canvas",
+            "0017-magic-enable-asset",
         ])
 
     def test_patch_conflict_records_first_failure(self):

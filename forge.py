@@ -141,7 +141,12 @@ def build(pin, trial, live):
         pm = json.loads((src / "package.json").read_text())["packageManager"]
         yarn = ["node", ".yarn/releases/" + pm.replace("@", "-") + ".cjs"]
         run(src, *yarn, "install", "--immutable")
+        lock = sha(src / "yarn.lock")
         patches = apply(src, pin, STATE)
+        if sha(src / "yarn.lock") != lock:
+            run(src, *yarn, "install", "--immutable")
+            # A relink must preserve the staged SDK patches byte for byte.
+            git(src, "diff", "--exit-code")
         run_test(src, "fees.test.mjs", options=["--test"])
         run_test(src, "blockaid.test.mjs", options=["--test"])
         run_test(src, "diagnostics.test.mts", options=["--import", "tsx", "--test"])

@@ -1,0 +1,506 @@
+diff --git a/clients/extension/src/background/magicPanel.ts b/clients/extension/src/background/magicPanel.ts
+index afe11fc..9bd3831 100644
+--- a/clients/extension/src/background/magicPanel.ts
++++ b/clients/extension/src/background/magicPanel.ts
+@@ -27,7 +27,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
+       record('magic.page', null, code)
+     return
+   }
+-  if (!/^forge\.magic\.open:[a-f0-9-]{36}$/.test(message)) return
++  if (!/^forge\.magic\.open:[a-f0-9-]{36}:[a-f0-9-]{36}$/.test(message)) return
+   record('magic.panel', null, 'clicked')
+   if (!chrome.sidePanel?.open) {
+     record('magic.panel', null, 'unsupported')
+@@ -37,6 +37,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
+   const request = {
+     tab: tab.id,
+     documentKey: message.split(':')[1],
++    ticket: message.split(':')[2],
+     time: Date.now(),
+   }
+   void chrome.sidePanel
+diff --git a/clients/extension/src/components/side-panel/ManageMagic.tsx b/clients/extension/src/components/side-panel/ManageMagic.tsx
+index 86be94c..dc48626 100644
+--- a/clients/extension/src/components/side-panel/ManageMagic.tsx
++++ b/clients/extension/src/components/side-panel/ManageMagic.tsx
+@@ -14,15 +14,21 @@ export function ManageMagic() {
+   const prefs = useMagicPreferences()
+   const ru = i18n.language.startsWith('ru')
+   const [enabled, setEnabled] = useState(true)
++  const [autoEnable, setAutoEnable] = useState<boolean>()
+   useEffect(() => {
+     function update(changes: Record<string, chrome.storage.StorageChange>) {
+       if (changes.magicOnPages)
+         setEnabled(changes.magicOnPages.newValue !== false)
++      if (changes.magicEnableAssets)
++        setAutoEnable(changes.magicEnableAssets.newValue !== false)
+     }
+     chrome.storage.local.onChanged.addListener(update)
+     void chrome.storage.local
+-      .get('magicOnPages')
+-      .then(s => setEnabled(s.magicOnPages !== false))
++      .get(['magicOnPages', 'magicEnableAssets'])
++      .then(s => {
++        setEnabled(s.magicOnPages !== false)
++        setAutoEnable(s.magicEnableAssets !== false)
++      })
+     return () => chrome.storage.local.onChanged.removeListener(update)
+   }, [])
+   if (!chrome.sidePanel?.open) return null
+@@ -43,6 +49,29 @@ export function ManageMagic() {
+           void chrome.storage.local.set({ magicOnPages: !enabled })
+         }
+       />
++      {autoEnable !== undefined && (
++        <SettingsItem
++          data-testid="magic-enable-assets"
++          icon={<WandSparklesIcon />}
++          iconWidth={quickSettingsIconWidth}
++          title={
++            <span style={{ whiteSpace: 'normal' }}>
++              {ru
++                ? 'Автоматически включать сети и активы для Magic'
++                : 'Automatically enable networks and assets for Magic'}
++            </span>
++          }
++          description={
++            ru
++              ? 'При нажатии «Оплатить через Magic» сеть и актив добавятся в кошелёк и останутся там даже при отмене.'
++              : 'Clicking Pay with Magic adds the network and asset to Wallet, even if you cancel.'
++          }
++          control={<Switch checked={autoEnable} size="large" />}
++          onClick={() =>
++            void chrome.storage.local.set({ magicEnableAssets: !autoEnable })
++          }
++        />
++      )}
+       {prefs && (
+         <>
+           <SettingsItem
+diff --git a/clients/extension/src/components/side-panel/useMagicPanel.ts b/clients/extension/src/components/side-panel/useMagicPanel.ts
+index ff9e944..cbe5b67 100644
+--- a/clients/extension/src/components/side-panel/useMagicPanel.ts
++++ b/clients/extension/src/components/side-panel/useMagicPanel.ts
+@@ -4,7 +4,12 @@ import { useCurrentVaultId } from '@core/ui/storage/currentVaultId'
+ import { useNavigation } from '@lib/ui/navigation/state'
+ import { useEffect, useEffectEvent } from 'react'
+ 
+-type Request = { tab: number; documentKey: string; time: number }
++type Request = {
++  tab: number
++  documentKey: string
++  ticket: string
++  time: number
++}
+ 
+ export function useMagicPanel(getWindowId: () => Promise<number | undefined>) {
+   const vault = useCurrentVaultId()
+@@ -22,7 +27,7 @@ export function useMagicPanel(getWindowId: () => Promise<number | undefined>) {
+       id: 'swap',
+       state: {
+         magic: true,
+-        magicSource: { tab: request.tab, documentKey: request.documentKey },
++        magicSource: request,
+       },
+     })
+   })
+diff --git a/clients/extension/src/content/magicButton.ts b/clients/extension/src/content/magicButton.ts
+index 047e5e8..73bd77d 100644
+--- a/clients/extension/src/content/magicButton.ts
++++ b/clients/extension/src/content/magicButton.ts
+@@ -165,7 +165,7 @@ export function magicButton(
+     const phase = button.dataset.phase
+     if (phase === 'ready' || phase === 'error') setPhase('opening')
+     void chrome.runtime
+-      .sendMessage('forge.magic.open:' + documentKey)
++      .sendMessage('forge.magic.open:' + documentKey + ':' + ticket)
+       .then(ok => {
+         if (ticket === previous && button.dataset.phase === 'opening')
+           setPhase(ok ? 'ready' : 'error')
+@@ -232,7 +232,7 @@ export function magicButton(
+     .get('magicOnPages')
+     .then(s => toggle(s.magicOnPages))
+   return {
+-    ticket: () => ticket,
++    ticket: () => refresh() && ticket,
+     update: (id: string, phase: Phase) => {
+       if (ticket && id === ticket && Object.keys(labels).includes(phase))
+         setPhase(phase)
+diff --git a/core/ui/forgeDiagnostics.ts b/core/ui/forgeDiagnostics.ts
+index 6bdff22..592d3bb 100644
+--- a/core/ui/forgeDiagnostics.ts
++++ b/core/ui/forgeDiagnostics.ts
+@@ -18,6 +18,8 @@ const stages = [
+   'magic.page',
+   'magic.panel',
+   'magic.invoice',
++  'magic.asset',
++  'magic.network',
+   'magic.qr',
+   'magic.search',
+   'magic.prepare',
+@@ -55,6 +57,8 @@ const outcomes = [
+   'no-response',
+   'access-denied',
+   'asset-unavailable',
++  'network-unavailable',
++  'disabled',
+   'network-unclear',
+   'invalid-recipient',
+   'amount-unclear',
+@@ -185,13 +189,15 @@ export function diagnosticsReport() {
+   return navigator.locks.request(key, async () => {
+     const rows = await read()
+     const pages = await chrome.storage.local
+-      ?.get('magicOnPages')
++      ?.get(['magicOnPages', 'magicEnableAssets'])
+       .catch(() => undefined)
+     const access = await chrome.permissions
+       ?.contains({ origins: ['https://*/*'] })
+       .catch(() => undefined)
+     const info = [
+       pages && `Magic pages=${pages.magicOnPages === false ? 'off' : 'on'}`,
++      pages &&
++        `auto-enable=${pages.magicEnableAssets === false ? 'off' : 'on'}`,
+       access !== undefined && `all HTTPS=${access ? 'yes' : 'no'}`,
+     ].filter(Boolean)
+     return [
+diff --git a/core/ui/navigation/CoreView.ts b/core/ui/navigation/CoreView.ts
+index ff7c36d..b5cd536 100644
+--- a/core/ui/navigation/CoreView.ts
++++ b/core/ui/navigation/CoreView.ts
+@@ -128,7 +128,12 @@ export type CoreView =
+       id: 'swap'
+       state: {
+         magic?: boolean
+-        magicSource?: { tab: number; documentKey: string }
++        magicSource?: {
++          tab: number
++          documentKey: string
++          ticket: string
++          time: number
++        }
+         fromCoin?: CoinKey
+         toCoin?: CoinKey
+         fromAmount?: bigint
+diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
+index f46c40b..20f8365 100644
+--- a/core/ui/vault/swap/magic/Magic.tsx
++++ b/core/ui/vault/swap/magic/Magic.tsx
+@@ -8,6 +8,7 @@ import { getColor } from '@lib/ui/theme/getters'
+ import { Chain } from '@vultisig/core-chain/Chain'
+ import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
+ import { areEqualCoins } from '@vultisig/core-chain/coin/Coin'
++import { getChainAddress } from '@vultisig/core-chain/publicKey/address/getChainAddress'
+ import { getBlockaidTxValidationInput } from '@vultisig/core-mpc/security/blockaid/tx/validation/input'
+ import { toKeysignLibType } from '@vultisig/core-mpc/types/utils/libType'
+ import { getVaultId } from '@vultisig/core-mpc/vault/Vault'
+@@ -28,6 +29,8 @@ import { useCoreViewState } from '../../../navigation/hooks/useCoreViewState'
+ import { usePasscode } from '../../../passcodeEncryption/state/passcode'
+ import { useIsPasscodeRequired } from '../../../passcodeEncryption/state/useIsPasscodeRequired'
+ import { useIsBlockaidEnabled } from '../../../storage/blockaid'
++import { useCreateCoinsMutation } from '../../../storage/coins'
++import { useTonWalletVersion } from '../../../storage/tonW5Enabled'
+ import { SendCoinInput } from '../../send/components/SendCoinInput'
+ import { SendInputContainer } from '../../send/components/SendInputContainer'
+ import {
+@@ -41,6 +44,7 @@ import {
+   useCurrentVaultSecurityType,
+ } from '../../state/currentVault'
+ import { usePortfolioVaultCoins } from '../../state/currentVaultCoins'
++import { useAvailableChains } from '../../state/useAvailableChains'
+ import {
+   authorize,
+   budget,
+@@ -68,6 +72,9 @@ export function Magic() {
+   const { t } = useTranslation()
+   const vault = useCurrentVault()
+   const walletCore = useAssertWalletCore()
++  const { mutateAsync: createCoins } = useCreateCoinsMutation()
++  const availableChains = useAvailableChains()
++  const tonWalletVersion = useTonWalletVersion()
+   const scope = 'forge.magic.' + getVaultId(vault)
+   const coins = usePortfolioVaultCoins().filter(
+     coin => !coin.isHidden && coin.address
+@@ -159,9 +166,29 @@ export function Magic() {
+   const auto = useRef(false)
+   const scan = useEffectEvent(async (signal: AbortSignal) => {
+     record('magic.invoice', null, 'waiting')
+-    const invoice = await deadline(scanInvoice(coins, magicSource), 4500)
+-    if (!invoice || signal.aborted || touched.current) return
+-    const coin = coins.find(a => key(a) === invoice.asset)
++    const match = await deadline(
++      scanInvoice(coins, magicSource, {
++        coins: vault.coins ?? [],
++        addressFor: chain =>
++          availableChains.includes(chain)
++            ? getChainAddress({
++                chain,
++                walletCore,
++                tonWalletVersion,
++                hexChainCode: vault.hexChainCode,
++                publicKeys: vault.publicKeys,
++                publicKeyMldsa: vault.publicKeyMldsa,
++                chainPublicKeys: vault.chainPublicKeys,
++              })
++            : undefined,
++      }),
++      4500
++    )
++    if (!match || signal.aborted || touched.current) return
++    const { enable, ...invoice } = match
++    const coin =
++      enable?.find(a => key(a) === invoice.asset) ??
++      coins.find(a => key(a) === invoice.asset)
+     if (
+       !coin ||
+       validateSendReceiver({
+@@ -175,25 +202,48 @@ export function Magic() {
+       record('magic.invoice', coin?.chain ?? null, 'invalid-recipient')
+       return
+     }
++    if (enable) {
++      try {
++        const { magicEnableAssets } =
++          await chrome.storage.local.get('magicEnableAssets')
++        if (signal.aborted || touched.current) return
++        if (magicEnableAssets === false)
++          return record('magic.asset', coin.chain, 'disabled')
++        if (
++          !magicSource ||
++          !Number.isFinite(magicSource.time) ||
++          Date.now() - magicSource.time > 30000
++        )
++          return record('magic.asset', coin.chain, 'expired')
++        await createCoins({ vaultId: getVaultId(vault), coins: enable })
++        for (const added of enable)
++          record(added.id ? 'magic.asset' : 'magic.network', coin.chain, 'ok')
++        if (signal.aborted || touched.current) return
++      } catch (error) {
++        record('magic.asset', coin.chain, failureCode(error))
++        if (!signal.aborted && !touched.current) setError(c.error)
++        return
++      }
++    }
+     record('magic.invoice', coin.chain, 'ok')
+     auto.current = true
+     setGoal({ ...goal, ...invoice })
+   })
+   useEffect(() => {
+-    if (!loaded || pending || touched.current || goal.source) return
++    if (!loaded || locked || pending || touched.current || goal.source) return
+     const task = new AbortController()
+     void scan(task.signal).catch(error => {
+       if (!task.signal.aborted)
+         record('magic.invoice', null, failureCode(error))
+     })
+     return () => task.abort()
+-  }, [loaded, pending, goal.source, scope])
++  }, [loaded, locked, pending, goal.source, scope, magicSource])
+   const calculate = useEffectEvent(() => void run())
+   useEffect(() => {
+-    if (!auto.current || !goal.source || prices.isPending) return
++    if (!auto.current || !goal.source || !target || prices.isPending) return
+     auto.current = false
+     calculate()
+-  }, [goal.source, prices.isPending])
++  }, [goal.source, prices.isPending, target])
+   function touch() {
+     touched.current = true
+     auto.current = false
+diff --git a/core/ui/vault/swap/magic/invoice.ts b/core/ui/vault/swap/magic/invoice.ts
+index fed4b6b..0ec74b5 100644
+--- a/core/ui/vault/swap/magic/invoice.ts
++++ b/core/ui/vault/swap/magic/invoice.ts
+@@ -2,8 +2,10 @@ import { Chain, EvmChain } from '@vultisig/core-chain/Chain'
+ import { getEvmNumericChainId } from '@vultisig/core-chain/chains/evm/chainInfo'
+ import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
+ import { chainFeeCoin } from '@vultisig/core-chain/coin/chainFeeCoin'
++import { areEqualCoins } from '@vultisig/core-chain/coin/Coin'
+ import { knownTokens } from '@vultisig/core-chain/coin/knownTokens'
+ 
++import { withoutDefiOnlyCoins } from '../../../chain/coin/withoutDefiOnlyCoins'
+ import { addressPattern, invoiceText, Snapshot } from './invoiceText'
+ import { display, key, parseAmount } from './plan'
+ 
+@@ -112,11 +114,17 @@ function only<T>(items: T[]) {
+   return items[0]
+ }
+ 
++export type InvoiceWallet = {
++  coins: AccountCoin[]
++  addressFor: (chain: Chain) => string | undefined
++}
++
+ type InvoiceIssue =
+   | 'ambiguous'
+   | 'filtered'
+   | 'network-unclear'
+   | 'asset-unavailable'
++  | 'network-unavailable'
+   | 'amount-unclear'
+   | 'invalid-recipient'
+ type OnIssue = (issue: InvoiceIssue) => void
+@@ -124,7 +132,8 @@ function extract(
+   page: Snapshot,
+   qr: string[],
+   coins: AccountCoin[],
+-  issue: OnIssue
++  issue: OnIssue,
++  wallet?: InvoiceWallet
+ ) {
+   const requests = [...page.links]
+   const addresses: string[] = []
+@@ -203,12 +212,42 @@ function extract(
+   )
+     return issue('network-unclear')
+   if (!request && !ticker) return issue('asset-unavailable')
+-  const candidates = coins.filter(
+-    c =>
+-      c.chain === chain &&
+-      (!ticker || c.ticker.toUpperCase() === ticker) &&
+-      (!request || sameId(c.id, request.id))
+-  )
++  const matchesAsset = (c: AccountCoin) =>
++    c.chain === chain &&
++    (!ticker || c.ticker.toUpperCase() === ticker) &&
++    (!request || sameId(c.id, request.id))
++  let candidates = coins.filter(matchesAsset)
++  const enable: AccountCoin[] = []
++  // Only a matched button click supplies a wallet. Prepare one batch for
++  // the destination network and asset, without modifying storage here.
++  const native = coins.find(c => c.chain === chain && !c.id)
++  if (wallet && (!native || !candidates.length)) {
++    const fee = chainFeeCoin[chain]
++    if (!native && wallet.coins.some(c => areEqualCoins(c, fee)))
++      return issue('network-unavailable')
++    const sender = wallet.addressFor(chain)
++    if (!sender || (native && !sameId(native.address, sender)))
++      return issue('network-unavailable')
++    if (!native) enable.push({ ...fee, address: sender })
++    if (!candidates.length) {
++      candidates = [fee, ...withoutDefiOnlyCoins(knownTokens[chain])]
++        .map(token => ({ ...token, address: sender }))
++        .filter(matchesAsset)
++        .filter(
++          token =>
++            !token.isHidden &&
++            !wallet.coins.some(
++              c =>
++                areEqualCoins(c, token) ||
++                (c.chain === chain &&
++                  c.ticker.toUpperCase() === token.ticker.toUpperCase())
++            )
++        )
++      if (candidates.length === 1 && candidates[0].id)
++        enable.push(candidates[0])
++    } else if (!sameId(candidates[0].address, sender))
++      return issue('network-unavailable')
++  }
+   if (candidates.length !== 1)
+     return issue(candidates.length ? 'ambiguous' : 'asset-unavailable')
+   const coin = candidates[0]
+@@ -221,6 +260,8 @@ function extract(
+     trusted.length !== 1 ||
+     !sameId(trusted[0].id, coin.id) ||
+     trusted[0].decimals !== coin.decimals ||
++    sameId(coin.address, address) ||
++    sameId(coin.id, address) ||
+     coins.some(c => sameId(c.address, address) || sameId(c.id, address))
+   )
+     return
+@@ -296,20 +337,32 @@ function extract(
+     )
+       return
+   }
+-  return { asset: key(coin), address, value: display(coin, amount) }
++  return {
++    asset: key(coin),
++    address,
++    value: display(coin, amount),
++    ...(enable.length > 0 && { enable }),
++  }
+ }
+ 
+ export function detectInvoice(
+   page: Snapshot,
+   qr: string[],
+   coins: AccountCoin[],
+-  onIssue?: OnIssue
++  onIssue?: OnIssue,
++  wallet?: InvoiceWallet
+ ) {
+   let reason: InvoiceIssue = 'filtered'
+   try {
+-    const match = extract(page, qr, coins, code => {
+-      reason = code
+-    })
++    const match = extract(
++      page,
++      qr,
++      coins,
++      code => {
++        reason = code
++      },
++      wallet
++    )
+     if (match) return match
+   } catch (error) {
+     if (error instanceof Error && error.message === 'ambiguous')
+diff --git a/core/ui/vault/swap/magic/scanInvoice.ts b/core/ui/vault/swap/magic/scanInvoice.ts
+index 187f591..b3c7108 100644
+--- a/core/ui/vault/swap/magic/scanInvoice.ts
++++ b/core/ui/vault/swap/magic/scanInvoice.ts
+@@ -1,7 +1,7 @@
+ import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
+ 
+ import { record } from '../../../forgeDiagnostics'
+-import { detectInvoice } from './invoice'
++import { detectInvoice, InvoiceWallet } from './invoice'
+ import type { Snapshot } from './invoiceText'
+ import type { Goal } from './session'
+ 
+@@ -50,7 +50,10 @@ async function codes(windowId: number) {
+ // both the DOM and QR evidence from the same active document before signing.
+ export async function scanInvoice(
+   coins: AccountCoin[],
+-  expected?: Pick<NonNullable<Goal['source']>, 'tab' | 'documentKey'>
++  expected?: Pick<NonNullable<Goal['source']>, 'tab' | 'documentKey'> & {
++    ticket?: string
++  },
++  wallet?: InvoiceWallet
+ ) {
+   const tab = await activeTab()
+   if (!tab || (expected && expected.tab !== tab.id)) {
+@@ -78,8 +81,14 @@ export async function scanInvoice(
+         throw error
+       })
+     : []
+-  const match = detectInvoice(first, qr, coins, reason =>
+-    record('magic.invoice', null, reason)
++  const inventory =
++    first.ticket && first.ticket === expected?.ticket ? wallet : undefined
++  const match = detectInvoice(
++    first,
++    qr,
++    coins,
++    reason => record('magic.invoice', null, reason),
++    inventory
+   )
+   if (!match) return
+   const last = await read()
+@@ -89,12 +98,13 @@ export async function scanInvoice(
+     current?.id !== tab.id ||
+     current.url !== tab.url ||
+     last.documentKey !== first.documentKey ||
++    (match.enable && first.ticket !== last.ticket) ||
+     first.media !== last.media
+   ) {
+     record('magic.invoice', null, 'changed')
+     return
+   }
+-  const check = detectInvoice(last, qr, coins)
++  const check = detectInvoice(last, qr, coins, undefined, inventory)
+   if (
+     !check ||
+     check.asset !== match.asset ||

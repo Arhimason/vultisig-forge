@@ -1,4 +1,7 @@
 // Isolated Chromium, synthetic invoices and vault. Block all external requests.
+import { expect } from '@playwright/test'
+import { initWasm } from '@trustwallet/wallet-core'
+import { getChainAddress } from '@vultisig/core-chain/publicKey/address/getChainAddress'
 import { chromium } from 'playwright'
 import { knownTokens } from '@vultisig/core-chain/coin/knownTokens'
 import { resolve } from 'node:path'
@@ -37,13 +40,15 @@ try {
   )
   console.log('Manifest', version, 'service worker and welcome screen loaded')
   const { vault, vaultId } = await createSeededVault({ name: 'Forge QA' })
-  const address = '0x0000000000000000000000000000000000000001'
+  const address = getChainAddress({
+    chain: chainFeeCoin.BSC.chain,
+    walletCore: await initWasm(),
+    hexChainCode: vault.hexChainCode,
+    publicKeys: vault.publicKeys,
+  })
 
   const token = knownTokens.BSC.find(c => c.ticker === 'USDT')!
-  const coins = [
-    { ...chainFeeCoin.BSC, address, isNativeToken: true },
-    { ...token, address, isNativeToken: false },
-  ]
+  const coins = [{ ...chainFeeCoin.Ethereum, address, isNativeToken: true }]
   await worker.evaluate(data => chrome.storage.local.set(data), {
     currentVaultId: vaultId,
     hasFinishedOnboarding: true,
@@ -62,6 +67,29 @@ try {
   await page.getByTestId('settings-button').click()
   const toggle = page.getByText('Magic on payment pages', { exact: true })
   await toggle.waitFor()
+  const setting = page.getByTestId('magic-enable-assets')
+  await expect(setting).toContainText(
+    'Automatically enable networks and assets for Magic'
+  )
+  const autoEnable = setting.getByRole('switch')
+  await expect(autoEnable).toHaveAttribute('aria-checked', 'true')
+  const setAutoEnable = async (value: boolean) => {
+    await setting.click()
+    await expect(autoEnable).toHaveAttribute('aria-checked', String(value))
+    assert.equal(
+      await worker.evaluate(
+        async () =>
+          (await chrome.storage.local.get('magicEnableAssets'))
+            .magicEnableAssets
+      ),
+      value
+    )
+  }
+  await setAutoEnable(false)
+  // The extension restores the current settings view across a reload.
+  await page.reload()
+  await setting.waitFor()
+  await expect(autoEnable).toHaveAttribute('aria-checked', 'false')
   const recipient = '0x74aab10000000000000000000000000000000001'
   const tab = await context.newPage()
   const cdp = await context.newCDPSession(tab)
@@ -151,6 +179,34 @@ try {
   console.log(
     'Default visibility, setting, ambiguity, expiry and SPA refresh OK'
   )
+  const inventory = () =>
+    worker.evaluate(
+      async id =>
+        (await chrome.storage.local.get('vaultsCoins')).vaultsCoins[id],
+      vaultId
+    )
+  const readEvents = () =>
+    worker.evaluate(
+      async () =>
+        (await chrome.storage.session.get('forgeDiagnostics'))
+          .forgeDiagnostics ?? []
+    )
+  await button.click()
+  await expect.poll(readEvents, { timeout: 20000 }).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        stage: 'magic.asset',
+        result: 'disabled',
+        chain: 'BSC',
+      }),
+    ])
+  )
+  assert.deepEqual(await inventory(), coins)
+  console.log('Disabled setting survived reload and prevented both additions')
+  await page.bringToFront()
+  await setAutoEnable(true)
+  await tab.bringToFront()
+  assert.deepEqual(await inventory(), coins)
   await button.click()
   // The side panel is an extension view, not a Playwright tab.
   await page.waitForFunction(() =>
@@ -178,8 +234,54 @@ try {
       text: magic.innerText.toLowerCase(),
     }
   })
+  const saved = await inventory()
+  assert.equal(saved.length, 3)
+  assert.deepEqual(
+    saved.find(c => c.chain === 'BSC' && !c.id),
+    { ...chainFeeCoin.BSC, address }
+  )
+  assert.deepEqual(
+    saved.find(c => c.chain === 'Ethereum'),
+    coins[0]
+  )
+  assert.deepEqual(
+    saved.find(c => c.id === token.id),
+    { ...token, address }
+  )
   assert.equal(match.address, recipient)
   assert.equal(match.value, '3')
+  await expect.poll(readEvents).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ stage: 'magic.page', result: 'shown' }),
+      expect.objectContaining({ stage: 'magic.panel', result: 'clicked' }),
+      expect.objectContaining({ stage: 'magic.panel', result: 'opened' }),
+      expect.objectContaining({
+        stage: 'magic.network',
+        result: 'ok',
+        chain: 'BSC',
+      }),
+      expect.objectContaining({
+        stage: 'magic.asset',
+        result: 'ok',
+        chain: 'BSC',
+      }),
+      expect.objectContaining({
+        stage: 'magic.invoice',
+        result: 'ok',
+        chain: 'BSC',
+      }),
+    ])
+  )
+  const events = await readEvents()
+  for (const value of [
+    recipient,
+    address,
+    vaultId,
+    'invoice.test',
+    'Send exactly',
+  ]) {
+    assert.ok(!JSON.stringify(events).includes(value))
+  }
   assert.ok(match.text.includes(token.id.toLowerCase()))
   assert.ok(match.text.includes('https://invoice.test'))
   assert.equal(await page.getByTestId('magic').count(), 0)
@@ -189,7 +291,7 @@ try {
     false
   )
   console.log(
-    'Real side panel opened directly on Magic, BSC USDT and tab verified'
+    'Magic added BSC and USDT together after a click and filled the invoice'
   )
   const source = await page.evaluate(async () => {
     const [t] = await chrome.tabs.query({ active: true, currentWindow: true })
@@ -234,7 +336,10 @@ try {
   await tab.locator('h2').evaluate(el => (el.textContent = 'Send 4 USDT'))
   await page.waitForFunction(
     async old => {
-      const [t] = await chrome.tabs.query({ active: true, currentWindow: true })
+      const [t] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      })
       const snapshot = await chrome.tabs.sendMessage(
         t.id!,
         'forge.magic.invoice'

@@ -24,11 +24,15 @@ Download **Update Forge** for Windows x64, Linux x64 or macOS (Intel or Apple Si
 
 On supported HTTPS payment pages, click the purple **Pay with Magic** button to open the Chrome side panel alongside the invoice. Magic looks for invoices as soon as the page opens, even before you open the wallet. You can turn the button off under **Settings → Quick settings → Magic on payment pages**.
 
+**Automatically enable networks and assets for Magic** is on by default in **Settings → Quick settings**. After you click **Pay with Magic** and Forge verifies the invoice details, it adds any missing destination network and payment asset to Wallet. For a BSC USDT invoice, that can include both BNB and USDT. They stay in Wallet even if you cancel or no route is available. Adding them does not sign a transaction.
+
+Turn this setting off to use only networks and assets already enabled. It applies across vaults in this Chrome profile. Visiting a page or opening Magic manually leaves Wallet unchanged. Magic uses the built-in asset list and the keys already available in the current vault. It skips hidden entries, unknown contracts and networks without a usable key.
+
 If the button only appears after clicking the extension icon, check **Site access** in Chrome. Choose **On specific sites** and add the payment site. With **On click**, Chrome requires a click in each new tab. Forge uses the `scripting` permission to restore the button on already open pages when you grant access, install an update or restart Chrome.
 
 You can also open **Magic** next to **Swap** in the wallet. This works for QR-only invoices too. When Magic detects a single invoice, it fills in the details and starts comparing routes. Check the network, token, recipient and amount against the invoice. Keep the payment page visible until signing.
 
-1. **Choose a goal.** Use **Pay an address** for a transfer without a memo or tag. Use **Top up my wallet** to set a target balance on your own address. Add the destination asset and its network coin to Wallet first.
+1. **Choose a goal.** Use **Pay an address** for a transfer without a memo or tag. Use **Top up my wallet** to set a target balance on your own address. For manual entry, add the destination asset and its network coin to Wallet first.
 2. **Choose funding sources.** Under **Allowed sources**, exclude any assets you want to keep. **Quick** checks for a direct transfer and considers up to two swap sources. **Extended** can combine several assets or swap through the network coin.
 3. **Compare routes.** Review the estimated cost and any gas top-up. The default buffer is 0.5% of the shortfall. In the example above, Magic aims to acquire 60.30 USDT to cover the missing 60. Any excess stays in your wallet.
 4. **Start the route.** Keep Magic open while it tracks each step. Open **Route details** to see fees and transaction hashes.
@@ -52,11 +56,32 @@ If Blockaid temporarily fails to scan a step during review, Magic retries the sc
 
 ## Troubleshooting
 
-If the animated device selector cannot load, regular buttons appear after two seconds. You can continue from **Your vault setup** even when the animation is blank.
+Choose the device count with the four buttons. The illustration follows your choice. Vault setup and backup work even when the illustration is blank. If WebGL 2 fails, Forge switches to a local, silent Canvas 2D renderer for the rest of the page session. A new extension page tries WebGL again.
+
+For a local check, download [webgl-check.html](tests/webgl-check.html) and open it in the affected Chrome profile. This standalone page compares a default WebGL 2 context with the settings requested by Rive 2.34.2 and a simpler configuration. It does not load wallet code or send data. A successful check only describes that moment. Canvas 2D can omit some decorative mesh effects when WebGL is unavailable.
 
 Open **Settings → Quick settings → Forge diagnostics** after a problem. Click **Refresh** to see new events, **Copy report** to copy the displayed text, or **Clear log** to remove the entries. For example, `blockaid.scan scan-error` means the scan could not finish, while `blockaid.scan risk` means Blockaid returned a warning.
 
-The report shows the extension version and up to 60 recent events across vaults in this browser session. Each event includes the UTC time, network, step, result and elapsed time. Forge leaves out addresses, amounts, transaction hashes, passwords and raw service responses. The log stays in the extension until you clear it, reload the extension or restart the browser. Nothing is sent automatically.
+To compare two Magic attempts, clear the log, reload the payment page and try again. If no button appears, leave the invoice visible for five seconds. Open the report in the same browser session. The header shows the payment button and auto-enable settings and whether Chrome grants access to all HTTPS sites. A limited grant can still cover the current site.
+
+| Event | What happened |
+| --- | --- |
+| `magic.page shown` | Forge found a candidate and displayed the button. |
+| `magic.page ambiguous` or `filtered` | Multiple addresses or a safety filter prevented the suggestion. |
+| `magic.panel clicked` then `opened` | Chrome opened the panel and Forge saved the request. |
+| `magic.invoice no-response` | Forge could not read the active page. Check site access and reload the tab. |
+| `magic.qr access-denied` | Chrome denied screen capture. Visible text may still work. |
+| `magic.network ok` | Magic added the network and its native coin to Wallet. |
+| `magic.asset ok` | Magic added the payment token to Wallet. |
+| `magic.asset disabled` | Automatic activation is off. Enable the network and asset manually or turn the setting on. |
+| `magic.invoice network-unavailable` | The vault cannot use this network or its native coin is hidden. |
+| `magic.asset expired` | The panel request was over 30 seconds old. Click the payment button again. |
+| `magic.invoice asset-unavailable` | Check that the network and token are enabled. Magic could not select a unique supported asset. |
+| `magic.invoice network-unclear` | The payment network could not be confirmed. |
+| `magic.search automatic` | A detected invoice started route comparison. Signing is a separate step. |
+| `rive.webgl2 context-lost` then `rive.canvas ok` | The graphics context was lost and the fallback loaded. |
+
+The report shows the extension version and up to 60 recent events across vaults in this browser session. Each event includes the UTC time, network when known, step, result and elapsed time. Forge leaves out URLs, page text, QR contents, addresses, amounts, transaction hashes, passwords and raw service responses. The log stays in the extension until you clear it, reload the extension or restart the browser. Nothing is sent automatically.
 
 ## Other changes
 
@@ -79,7 +104,7 @@ sha256sum --check --ignore-missing SHA256SUMS
 
 ## Build from source
 
-This repository contains the builder and a [series of patches](patches/README.md). Each build downloads the [pinned upstream revision](upstream.json), verifies the commit, applies the [backports](docs/backports.md) and installs dependencies using the upstream Yarn lockfile. SDK changes stay in the isolated build directory.
+This repository contains the builder and a [series of patches](patches/README.md). Each build downloads the [pinned upstream revision](upstream.json), verifies the commit, applies the [backports](docs/backports.md) and installs dependencies using the upstream Yarn lockfile. The Canvas patch pins its additional dependencies in the lockfile. A second immutable install verifies those dependencies and the builder checks that all staged patches remain intact. SDK changes stay in the isolated build directory.
 
 Tested on Linux with Bash, Git, Python 3.11+, Node.js 24 and Chromium system dependencies. The script can find Node 24 through NVM. It uses the upstream copy of Yarn 4 and installs Chromium in `.forge/browsers`. Allow several GB of disk space and network access to GitHub, npm and Playwright's CDN.
 

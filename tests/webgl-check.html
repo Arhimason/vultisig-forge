@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Проверка WebGL 2 для Vultisig Forge</title>
+<style>
+  body { background: #07152b; color: #e6edf9; font: 17px/1.55 system-ui; max-width: 36rem; margin: 8vh auto; padding: 0 1rem }
+  h1 { font-size: 1.65rem }
+  p { color: #b7c9dd }
+  div { display: flex; justify-content: space-between; align-items: center; gap: 1em; padding: 1rem 0; border-bottom: 1px solid #354b65 }
+  strong { color: #ffbd85; text-align: right }
+  strong.ok { color: #83ecd7 }
+</style>
+<h1>Проверка WebGL 2</h1>
+<p>Открой файл в том же Chrome, где не видно анимаций. Страница работает локально, без доступа к кошельку и без отправки данных.</p>
+<main></main>
+<p id="note" role="status">Проверяем графику…</p>
+<script>
+  const main = document.querySelector('main')
+  const note = document.querySelector('#note')
+  const tests = [
+    ['Обычный WebGL 2', {}],
+    ['Как в Rive 2.34.2', { powerPreference: 'high-performance', antialias: true, depth: true, stencil: true }],
+    ['Без сглаживания', { powerPreference: 'high-performance', antialias: false, depth: false, stencil: false }],
+  ]
+  function explain() {
+    const [basic, rive, simple] = tests.map(([, , status]) => status.className === 'ok')
+    note.textContent = !rive && simple
+      ? 'Профиль старого Rive не сработал, упрощённый профиль доступен. Это может объяснить пустые анимации.'
+      : !rive || !basic
+        ? 'WebGL 2 доступен с ограничениями или отключён. Посмотри Graphics Feature Status и Problems Detected в chrome://gpu.'
+        : 'Профиль Rive работает сейчас. Если анимаций нет, проверь журнал Forge. Здесь проверяется создание контекста, без загрузки Rive.'
+  }
+  for (const test of tests) {
+    const [label, options] = test
+    const row = document.createElement('div')
+    const status = document.createElement('strong')
+    test.push(status)
+    row.append(label, status)
+    main.append(row)
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 1
+    canvas.addEventListener('webglcontextlost', () => {
+      status.className = ''
+      status.textContent = 'Контекст потерян'
+      explain()
+    })
+    try {
+      const gl = canvas.getContext('webgl2', options)
+      if (gl && !gl.isContextLost()) {
+        status.className = 'ok'
+        status.textContent = options.antialias && !gl.getContextAttributes()?.antialias
+          ? 'Работает без сглаживания' : 'Работает'
+        test.push(gl)
+      } else status.textContent = 'Недоступен'
+    } catch {
+      status.textContent = 'Ошибка'
+    }
+  }
+  explain()
+</script>
+</html>

@@ -1,3 +1,61 @@
+diff --git a/clients/extension/src/background/magicPanel.ts b/clients/extension/src/background/magicPanel.ts
+index 0fce9bd..afe11fc 100644
+--- a/clients/extension/src/background/magicPanel.ts
++++ b/clients/extension/src/background/magicPanel.ts
+@@ -1,3 +1,4 @@
++import { record } from '@core/ui/forgeDiagnostics'
+ import type { Pending } from '@core/ui/vault/swap/magic/session'
+ 
+ // A primitive message cannot be relayed by the inpage provider's object bridge.
+@@ -6,7 +7,6 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
+   const tab = sender.tab
+   if (
+     typeof message !== 'string' ||
+-    !/^forge\.magic\.open:[a-f0-9-]{36}$/.test(message) ||
+     sender.id !== chrome.runtime.id ||
+     sender.frameId !== 0 ||
+     !sender.url?.startsWith('https://') ||
+@@ -14,7 +14,23 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
+     !tab.active
+   )
+     return
++  if (message.startsWith('forge.magic.page:')) {
++    const code = message.slice('forge.magic.page:'.length)
++    if (
++      code === 'shown' ||
++      code === 'changed' ||
++      code === 'ambiguous' ||
++      code === 'incomplete' ||
++      code === 'page-limit' ||
++      code === 'filtered'
++    )
++      record('magic.page', null, code)
++    return
++  }
++  if (!/^forge\.magic\.open:[a-f0-9-]{36}$/.test(message)) return
++  record('magic.panel', null, 'clicked')
+   if (!chrome.sidePanel?.open) {
++    record('magic.panel', null, 'unsupported')
+     respond(false)
+     return
+   }
+@@ -29,8 +45,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
+       chrome.storage.session.set({ ['forge.panel.' + tab.windowId]: request })
+     )
+     .then(
+-      () => respond(true),
+-      () => respond(false)
++      () => {
++        record('magic.panel', null, 'opened', request.time)
++        respond(true)
++      },
++      () => {
++        record('magic.panel', null, 'failed', request.time)
++        respond(false)
++      }
+     )
+   return true
+ })
 diff --git a/clients/extension/src/components/side-panel/ForgeDiagnostics.tsx b/clients/extension/src/components/side-panel/ForgeDiagnostics.tsx
 new file mode 100644
 index 0000000..a2d511e
@@ -117,6 +175,111 @@ index 0000000..a2d511e
 +    padding: 10px;
 +  }
 +`
+diff --git a/clients/extension/src/components/side-panel/useMagicPanel.ts b/clients/extension/src/components/side-panel/useMagicPanel.ts
+index 7d80379..ff9e944 100644
+--- a/clients/extension/src/components/side-panel/useMagicPanel.ts
++++ b/clients/extension/src/components/side-panel/useMagicPanel.ts
+@@ -1,3 +1,4 @@
++import { record } from '@core/ui/forgeDiagnostics'
+ import { useCoreNavigate } from '@core/ui/navigation/hooks/useCoreNavigate'
+ import { useCurrentVaultId } from '@core/ui/storage/currentVaultId'
+ import { useNavigation } from '@lib/ui/navigation/state'
+@@ -16,7 +17,7 @@ export function useMagicPanel(getWindowId: () => Promise<number | undefined>) {
+       current.id === 'keysign' ||
+       (pending && current.id === 'swap')
+     )
+-      return
++      return record('magic.panel', null, 'busy')
+     navigate({
+       id: 'swap',
+       state: {
+@@ -40,13 +41,16 @@ export function useMagicPanel(getWindowId: () => Promise<number | undefined>) {
+       if (disposed || !request || request.time <= last) return
+       last = request.time
+       await chrome.storage.session.remove(key)
+-      if (Date.now() - last > 30000) return
++      if (Date.now() - last > 30000)
++        return record('magic.panel', null, 'expired')
+       const [active] = await chrome.tabs.query({
+         active: true,
+         currentWindow: true,
+       })
+-      if (!disposed && active?.id === request.tab)
+-        show(request, !!task[pendingKey])
++      if (disposed) return
++      if (active?.id !== request.tab)
++        return record('magic.panel', null, 'changed')
++      show(request, !!task[pendingKey])
+     }
+     function onChange(changes: Record<string, chrome.storage.StorageChange>) {
+       if (changes[key]?.newValue) void consume()
+diff --git a/clients/extension/src/content/magicButton.ts b/clients/extension/src/content/magicButton.ts
+index 81b242d..047e5e8 100644
+--- a/clients/extension/src/content/magicButton.ts
++++ b/clients/extension/src/content/magicButton.ts
+@@ -41,11 +41,11 @@ const amount = new RegExp(
+ // chain, contract and recipient or read the pixels of a QR after a click.
+ function suggestion(page: Snapshot, elements: Element[], link?: Element) {
+   const card = invoiceText(page)
+-  if (!card) return
++  if (!card) return 'filtered'
+   const { visible, anchors } = card
+   const request = page.links[0] ?? visible.match(uri)?.[0]
+   const addresses = visible.match(addressPattern) ?? []
+-  if (new Set(addresses).size > 1) return
++  if (new Set(addresses).size > 1) return 'ambiguous'
+   const row = anchors[0] ?? card.rows.find(r => uri.test(r.text))
+   const anchor = link ?? (row && elements[page.rows.indexOf(row)])
+   if (!anchor) return
+@@ -93,6 +93,15 @@ export function magicButton(
+   let enabled = false
+   let timer: number | undefined
+   let retries = 0
++  // Report each fixed outcome once per document. Never message the page data.
++  const reported = new Set<string>()
++  function report(code: string) {
++    if (reported.has(code)) return
++    reported.add(code)
++    void chrome.runtime
++      .sendMessage('forge.magic.page:' + code)
++      .catch(() => undefined)
++  }
+   function remove() {
+     host.remove()
+     identity = ''
+@@ -116,7 +125,14 @@ export function magicButton(
+       links: Element[] = []
+     const page = read(elements, links)
+     const found = page && suggestion(page, elements, links[0])
+-    if (!found) {
++    if (!found || typeof found === 'string') {
++      if (
++        retries === 2 &&
++        ((intent.test(text) && amount.test(text)) ||
++          uri.test(text) ||
++          links.length)
++      )
++        report(found || (page ? 'incomplete' : 'page-limit'))
+       // Overlays and Web Animations can hide a bill without mutating the DOM.
+       if (timer === undefined && retries < 2) {
+         retries++
+@@ -128,6 +144,7 @@ export function magicButton(
+       identity = found.identity
+       ticket = crypto.randomUUID()
+       setPhase('ready')
++      report('shown')
+     }
+     const target =
+       found.anchor.closest('p,pre,li,dd,label,a,button') ?? found.anchor
+@@ -144,7 +161,7 @@ export function magicButton(
+     if (!event.isTrusted || button.disabled) return
+     const previous = ticket
+     const documentKey = refresh()
+-    if (!documentKey || ticket !== previous) return
++    if (!documentKey || ticket !== previous) return report('changed')
+     const phase = button.dataset.phase
+     if (phase === 'ready' || phase === 'error') setPhase('opening')
+     void chrome.runtime
 diff --git a/clients/extension/src/navigation/views/ExtensionSettingsView.tsx b/clients/extension/src/navigation/views/ExtensionSettingsView.tsx
 index d8513a3..1bbc2af 100644
 --- a/clients/extension/src/navigation/views/ExtensionSettingsView.tsx
@@ -241,10 +404,10 @@ index 6d727c8..da3b445 100644
  })
 diff --git a/core/ui/forgeDiagnostics.ts b/core/ui/forgeDiagnostics.ts
 new file mode 100644
-index 0000000..8ad7821
+index 0000000..6bdff22
 --- /dev/null
 +++ b/core/ui/forgeDiagnostics.ts
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,208 @@
 +import { Chain } from '@vultisig/core-chain/Chain'
 +
 +const key = 'forgeDiagnostics'
@@ -262,6 +425,15 @@ index 0000000..8ad7821
 +  'broadcast',
 +  'confirmation',
 +  'credit',
++  'magic.page',
++  'magic.panel',
++  'magic.invoice',
++  'magic.qr',
++  'magic.search',
++  'magic.prepare',
++  'magic.session',
++  'rive.webgl2',
++  'rive.canvas',
 +] as const
 +const outcomes = [
 +  'ok',
@@ -279,12 +451,36 @@ index 0000000..8ad7821
 +  'failed',
 +  'retryable',
 +  'waiting',
++  'shown',
++  'ambiguous',
++  'filtered',
++  'incomplete',
++  'page-limit',
++  'changed',
++  'clicked',
++  'opened',
++  'busy',
++  'expired',
++  'tab-unavailable',
++  'no-response',
++  'access-denied',
++  'asset-unavailable',
++  'network-unclear',
++  'invalid-recipient',
++  'amount-unclear',
++  'balance-changed',
++  'quote-stale',
++  'manual',
++  'automatic',
++  'resume',
++  'context-lost',
++  'load-error',
 +] as const
 +type Stage = (typeof stages)[number]
 +type Result = (typeof outcomes)[number] | `HTTP ${number}`
 +type Entry = {
 +  time: number
-+  chain: Chain
++  chain: Chain | null
 +  stage: Stage
 +  result: Result
 +  ms: number
@@ -327,7 +523,7 @@ index 0000000..8ad7821
 +    if (!row || typeof row !== 'object') continue
 +    const { time, chain, stage, result, ms } = row
 +    if (
-+      !Object.values(Chain).includes(chain) ||
++      (chain !== null && !Object.values(Chain).includes(chain)) ||
 +      !stages.some(s => s === stage) ||
 +      !(
 +        outcomes.some(s => s === result) ||
@@ -351,7 +547,7 @@ index 0000000..8ad7821
 +
 +export function record(
 +  stage: Stage,
-+  chain: Chain,
++  chain: Chain | null,
 +  result: Result,
 +  start = Date.now()
 +) {
@@ -376,7 +572,7 @@ index 0000000..8ad7821
 +
 +export async function observed<T>(
 +  stage: Stage,
-+  chain: Chain,
++  chain: Chain | null,
 +  run: () => Promise<T>,
 +  outcome?: (value: T) => Result
 +) {
@@ -398,11 +594,24 @@ index 0000000..8ad7821
 +export function diagnosticsReport() {
 +  return navigator.locks.request(key, async () => {
 +    const rows = await read()
++    const pages = await chrome.storage.local
++      ?.get('magicOnPages')
++      .catch(() => undefined)
++    const access = await chrome.permissions
++      ?.contains({ origins: ['https://*/*'] })
++      .catch(() => undefined)
++    const info = [
++      pages && `Magic pages=${pages.magicOnPages === false ? 'off' : 'on'}`,
++      access !== undefined && `all HTTPS=${access ? 'yes' : 'no'}`,
++    ].filter(Boolean)
 +    return [
-+      `Forge ${chrome.runtime.getManifest().version} | UTC | last 60 events`,
++      [
++        `Forge ${chrome.runtime.getManifest().version} | UTC | last 60 events`,
++        ...info,
++      ].join(' | '),
 +      ...rows.map(
 +        r =>
-+          `${new Date(r.time).toISOString()} ${r.chain} ${r.stage} ${r.result} ${r.ms}ms`
++          `${new Date(r.time).toISOString()} ${r.chain ?? '-'} ${r.stage} ${r.result} ${r.ms}ms`
 +      ),
 +    ].join('\n')
 +  })
@@ -471,7 +680,7 @@ index e9ace34..36031c2 100644
    }, [auto, scanResult, scanError, keysignPayloadQuery.error])
    // "Continue anyway" waives the verdict for the payload it was given for, and
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index 20d1ecb..f9c5e87 100644
+index 20d1ecb..f46c40b 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
 @@ -18,6 +18,11 @@ import styled, { keyframes } from 'styled-components'
@@ -486,7 +695,74 @@ index 20d1ecb..f9c5e87 100644
  import { getSendFeeEstimateWithTronMemo } from '../../../mpc/keysign/fee/tronMemoFee'
  import { useCoreViewState } from '../../../navigation/hooks/useCoreViewState'
  import { usePasscode } from '../../../passcodeEncryption/state/passcode'
-@@ -246,27 +251,35 @@ export function Magic() {
+@@ -134,12 +139,16 @@ export function Magic() {
+       .then(entry => {
+         if (!active) return
+         if (entry) {
++          record('magic.session', entry.leg?.from.chain ?? null, 'resume')
+           setGoal(entry.goal)
+           setPending(entry)
+         }
+         setLoaded(true)
+       })
+-      .catch(() => setError(c.error))
++      .catch(() => {
++        record('magic.session', null, 'error')
++        setError(c.error)
++      })
+     return () => {
+       active = false
+       controller.current?.abort()
+@@ -149,6 +158,7 @@ export function Magic() {
+   const touched = useRef(false)
+   const auto = useRef(false)
+   const scan = useEffectEvent(async (signal: AbortSignal) => {
++    record('magic.invoice', null, 'waiting')
+     const invoice = await deadline(scanInvoice(coins, magicSource), 4500)
+     if (!invoice || signal.aborted || touched.current) return
+     const coin = coins.find(a => key(a) === invoice.asset)
+@@ -161,15 +171,21 @@ export function Magic() {
+         walletCore,
+         t,
+       })
+-    )
++    ) {
++      record('magic.invoice', coin?.chain ?? null, 'invalid-recipient')
+       return
++    }
++    record('magic.invoice', coin.chain, 'ok')
+     auto.current = true
+     setGoal({ ...goal, ...invoice })
+   })
+   useEffect(() => {
+     if (!loaded || pending || touched.current || goal.source) return
+     const task = new AbortController()
+-    void scan(task.signal).catch(() => undefined)
++    void scan(task.signal).catch(error => {
++      if (!task.signal.aborted)
++        record('magic.invoice', null, failureCode(error))
++    })
+     return () => task.abort()
+   }, [loaded, pending, goal.source, scope])
+   const calculate = useEffectEvent(() => void run())
+@@ -221,6 +237,11 @@ export function Magic() {
+   }
+   async function run(resume?: Pending) {
+     if (!target || !amount || busy) return
++    record(
++      'magic.search',
++      target.chain,
++      resume ? 'resume' : goal.source ? 'automatic' : 'manual'
++    )
+     if (!resume) setOptIn(v => (v === false ? false : undefined))
+     const task = new AbortController()
+     controller.current = task
+@@ -242,31 +263,40 @@ export function Magic() {
+           t,
+         })
+         if (same || invalid) {
++          record('magic.search', target.chain, 'invalid-recipient')
+           setError(invalid || t('send_receiver_address_same_as_sender'))
            return
          }
        }
@@ -541,7 +817,31 @@ index 20d1ecb..f9c5e87 100644
        if (task.signal.aborted) return
        if (!resume) {
          setResult(value)
-@@ -386,6 +399,7 @@ export function Magic() {
+@@ -309,6 +339,7 @@ export function Magic() {
+     if (goal.source && !(await checkInvoice())) {
+       if (!task.signal.aborted) {
+         setResult(undefined)
++        record('magic.invoice', value.dest.chain, 'changed')
+         setError(c.expired)
+       }
+       return
+@@ -334,6 +365,7 @@ export function Magic() {
+         step.quote.expiresAt <= Date.now() ||
+         history.length >= 12
+       ) {
++        record('magic.prepare', from.chain, 'quote-stale')
+         setError(c.changed)
+         return
+       }
+@@ -355,6 +387,7 @@ export function Magic() {
+       )
+       const message = Object.values(errors).find(Boolean)
+       if (message) {
++        record('magic.prepare', dest.chain, 'rejected')
+         setError(message)
+         return
+       }
+@@ -386,6 +419,7 @@ export function Magic() {
      task.signal.throwIfAborted()
      await save(prev, entry)
      if (task.signal.aborted) return
@@ -549,7 +849,7 @@ index 20d1ecb..f9c5e87 100644
      const permit = grant.current
      const current = { ...value, steps: value.plans[index].steps, amount }
      if (
-@@ -418,16 +432,28 @@ export function Magic() {
+@@ -418,16 +452,28 @@ export function Magic() {
            )
              return false
            if (scanEnabled) {
@@ -586,7 +886,32 @@ index 20d1ecb..f9c5e87 100644
          },
        },
      })
-@@ -483,9 +509,19 @@ export function Magic() {
+@@ -435,6 +481,7 @@ export function Magic() {
+   async function proceed() {
+     if (!target || !plan || !result || busy) return
+     revoke()
++    record('magic.prepare', target.chain, automatic ? 'automatic' : 'manual')
+     if (automatic && route && prefs)
+       grant.current = authorize(scope, goal, route, prefs)
+     const task = new AbortController()
+@@ -463,12 +510,15 @@ export function Magic() {
+       )
+       if (task.signal.aborted) return
+       if (stale.some(Boolean)) {
++        record('magic.prepare', target.chain, 'balance-changed')
+         setResult(undefined)
+         setError(c.changed)
+         return
+       }
+       await prepare(result, selected, task)
+-    } catch {
++    } catch (error) {
++      if (!task.signal.aborted)
++        record('magic.prepare', target.chain, failureCode(error))
+       if (!task.signal.aborted) setError(c.error)
+     } finally {
+       setBusy(false)
+@@ -483,9 +533,19 @@ export function Magic() {
      if (!pending || pending.phase !== 'waiting' || !pending.leg) return
      const task = new AbortController()
      const { leg } = pending
@@ -606,7 +931,7 @@ index 20d1ecb..f9c5e87 100644
          const entry: Pending =
            settled === 'failed'
              ? { ...pending, id: crypto.randomUUID(), phase: 'failed' }
-@@ -501,7 +537,9 @@ export function Magic() {
+@@ -501,7 +561,9 @@ export function Magic() {
          update(entry)
          if (entry.phase === 'replan') resume(entry)
        })
@@ -652,6 +977,98 @@ index b4c9df5..3f07732 100644
          onSuccess: result => {
            if (!('txs' in result) || !locked.leg) {
              fail()
+diff --git a/core/ui/vault/swap/magic/invoice.ts b/core/ui/vault/swap/magic/invoice.ts
+index 6e8472f..fed4b6b 100644
+--- a/core/ui/vault/swap/magic/invoice.ts
++++ b/core/ui/vault/swap/magic/invoice.ts
+@@ -112,10 +112,23 @@ function only<T>(items: T[]) {
+   return items[0]
+ }
+ 
+-function extract(page: Snapshot, qr: string[], coins: AccountCoin[]) {
++type InvoiceIssue =
++  | 'ambiguous'
++  | 'filtered'
++  | 'network-unclear'
++  | 'asset-unavailable'
++  | 'amount-unclear'
++  | 'invalid-recipient'
++type OnIssue = (issue: InvoiceIssue) => void
++function extract(
++  page: Snapshot,
++  qr: string[],
++  coins: AccountCoin[],
++  issue: OnIssue
++) {
+   const requests = [...page.links]
+   const addresses: string[] = []
+-  if (qr.length > 1) return
++  if (qr.length > 1) return issue('ambiguous')
+   for (const code of qr) {
+     if (code.includes(':')) requests.push(code)
+     else if (code.match(addressPattern)?.[0] === code) addresses.push(code)
+@@ -147,7 +160,8 @@ function extract(page: Snapshot, qr: string[], coins: AccountCoin[]) {
+   addresses.push(...matches)
+   if (request) addresses.push(request.address)
+   const address = addresses[0]
+-  if (!address || addresses.some(a => !sameId(a, address))) return
++  if (!address || addresses.some(a => !sameId(a, address)))
++    return issue('invalid-recipient')
+   if (/[a-z0-9]{4,}(?:…|\.{2,})[a-z0-9]{2,}/i.test(text)) return
+   const body = text
+     .replace(addressPattern, ' ')
+@@ -187,15 +201,16 @@ function extract(page: Snapshot, qr: string[], coins: AccountCoin[]) {
+     forbidden.has(chain) ||
+     (/\berc-?20\b/i.test(body) && chain !== Chain.Ethereum)
+   )
+-    return
+-  if (!request && !ticker) return
++    return issue('network-unclear')
++  if (!request && !ticker) return issue('asset-unavailable')
+   const candidates = coins.filter(
+     c =>
+       c.chain === chain &&
+       (!ticker || c.ticker.toUpperCase() === ticker) &&
+       (!request || sameId(c.id, request.id))
+   )
+-  if (candidates.length !== 1) return
++  if (candidates.length !== 1)
++    return issue(candidates.length ? 'ambiguous' : 'asset-unavailable')
+   const coin = candidates[0]
+   const trusted = [chainFeeCoin[chain], ...knownTokens[chain]].filter(
+     a =>
+@@ -264,7 +279,7 @@ function extract(page: Snapshot, qr: string[], coins: AccountCoin[]) {
+       /minimum|maximum|\bfee\b|balance|баланс|миним|комисс|≈/i.test(body) &&
+       !explicit)
+   )
+-    return
++    return issue('amount-unclear')
+   if (matches.length && numbers.length) {
+     const near = rows.filter(
+       row =>
+@@ -287,11 +302,18 @@ function extract(page: Snapshot, qr: string[], coins: AccountCoin[]) {
+ export function detectInvoice(
+   page: Snapshot,
+   qr: string[],
+-  coins: AccountCoin[]
++  coins: AccountCoin[],
++  onIssue?: OnIssue
+ ) {
++  let reason: InvoiceIssue = 'filtered'
+   try {
+-    return extract(page, qr, coins)
+-  } catch {
+-    return undefined
++    const match = extract(page, qr, coins, code => {
++      reason = code
++    })
++    if (match) return match
++  } catch (error) {
++    if (error instanceof Error && error.message === 'ambiguous')
++      reason = 'ambiguous'
+   }
++  onIssue?.(reason)
+ }
 diff --git a/core/ui/vault/swap/magic/portfolio.ts b/core/ui/vault/swap/magic/portfolio.ts
 index b21cfe9..6fb1f68 100644
 --- a/core/ui/vault/swap/magic/portfolio.ts
@@ -716,6 +1133,92 @@ index b21cfe9..6fb1f68 100644
        )
        const best = result.ranked.find(
          c => c.quote.safetyFingerprint === result.best.safetyFingerprint
+diff --git a/core/ui/vault/swap/magic/scanInvoice.ts b/core/ui/vault/swap/magic/scanInvoice.ts
+index 9393560..187f591 100644
+--- a/core/ui/vault/swap/magic/scanInvoice.ts
++++ b/core/ui/vault/swap/magic/scanInvoice.ts
+@@ -1,5 +1,6 @@
+ import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
+ 
++import { record } from '../../../forgeDiagnostics'
+ import { detectInvoice } from './invoice'
+ import type { Snapshot } from './invoiceText'
+ import type { Goal } from './session'
+@@ -27,7 +28,10 @@ async function codes(windowId: number) {
+         return
+       throw error
+     })
+-  if (!png) return []
++  if (!png) {
++    record('magic.qr', null, 'access-denied')
++    return []
++  }
+   const [{ initZxing }, { readBarcodes }] = await Promise.all([
+     import('../../../qr/utils/readQrCode'),
+     import('zxing-wasm/reader'),
+@@ -49,13 +53,34 @@ export async function scanInvoice(
+   expected?: Pick<NonNullable<Goal['source']>, 'tab' | 'documentKey'>
+ ) {
+   const tab = await activeTab()
+-  if (!tab || (expected && expected.tab !== tab.id)) return
++  if (!tab || (expected && expected.tab !== tab.id)) {
++    record('magic.invoice', null, 'tab-unavailable')
++    return
++  }
+   const read = (): Promise<Snapshot | undefined> =>
+-    chrome.tabs.sendMessage(tab.id, 'forge.magic.invoice', { frameId: 0 })
++    chrome.tabs
++      .sendMessage<
++        string,
++        Snapshot | undefined
++      >(tab.id, 'forge.magic.invoice', { frameId: 0 })
++      .catch(error => {
++        record('magic.invoice', null, 'no-response')
++        throw error
++      })
+   const first = await read()
+-  if (!first || (expected && expected.documentKey !== first.documentKey)) return
+-  const qr = first.media ? await codes(tab.windowId) : []
+-  const match = detectInvoice(first, qr, coins)
++  if (!first || (expected && expected.documentKey !== first.documentKey)) {
++    record('magic.invoice', null, first ? 'changed' : 'no-response')
++    return
++  }
++  const qr = first.media
++    ? await codes(tab.windowId).catch(error => {
++        record('magic.qr', null, 'error')
++        throw error
++      })
++    : []
++  const match = detectInvoice(first, qr, coins, reason =>
++    record('magic.invoice', null, reason)
++  )
+   if (!match) return
+   const last = await read()
+   const current = await activeTab()
+@@ -65,16 +90,20 @@ export async function scanInvoice(
+     current.url !== tab.url ||
+     last.documentKey !== first.documentKey ||
+     first.media !== last.media
+-  )
++  ) {
++    record('magic.invoice', null, 'changed')
+     return
++  }
+   const check = detectInvoice(last, qr, coins)
+   if (
+     !check ||
+     check.asset !== match.asset ||
+     check.address !== match.address ||
+     check.value !== match.value
+-  )
++  ) {
++    record('magic.invoice', null, 'changed')
+     return
++  }
+   const source = {
+     tab: tab.id,
+     documentKey: first.documentKey,
 diff --git a/core/ui/vault/swap/magic/track.ts b/core/ui/vault/swap/magic/track.ts
 index f257a9c..3e780cc 100644
 --- a/core/ui/vault/swap/magic/track.ts

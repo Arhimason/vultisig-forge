@@ -138,11 +138,9 @@ async function checkSetup(secure: boolean) {
   const picker = id('device-count-picker')
   await expect(picker).toHaveAttribute('data-selection-index', '0')
   if (secure) {
-    await expect(picker).toHaveAttribute('data-selection-ready', 'true')
-    const canvas = picker.locator('canvas')
-    const box = await canvas.boundingBox()
-    assert.ok(box)
-    await canvas.click({ position: { x: box.width / 3, y: box.height * 0.4 } })
+    const option = picker.getByRole('button', { name: /2-device vault/i })
+    await option.click()
+    await expect(option).toHaveAttribute('aria-pressed', 'true')
     await expect(picker).toHaveAttribute('data-selection-index', '1')
   }
   const start = page.getByRole('button', { name: /get started/i })

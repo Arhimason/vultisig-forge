@@ -3,7 +3,8 @@ Upstream project by Vultisig contributors, licensed under Apache-2.0.
 https://github.com/vultisig/vultisig-windows
 Fork changes include fee settings, UI, Fast Vault caching and Magic payments.
 Forge also adjusts ERC-20 inputs to Blockaid and adds local diagnostics.
-Vault setup supports manual device selection when animations fail.
+Device selection is independent of animations. Forge includes a local
+Canvas 2D fallback for Rive and session logs for Magic and rendering errors.
 Source, modifications and exact upstream revision for this version:
 https://github.com/Arhimason/vultisig-forge/releases
 The upstream license is included in LICENSE.upstream.

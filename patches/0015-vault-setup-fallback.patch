@@ -1,87 +1,375 @@
+diff --git a/core/ui/vault/backup/BackupOverviewScreen/index.tsx b/core/ui/vault/backup/BackupOverviewScreen/index.tsx
+index 4a98fd6..58eae95 100644
+--- a/core/ui/vault/backup/BackupOverviewScreen/index.tsx
++++ b/core/ui/vault/backup/BackupOverviewScreen/index.tsx
+@@ -35,7 +35,7 @@ export const BackupOverviewScreen = ({
+ }: BackupOverviewScreenProps) => {
+   const { t } = useTranslation()
+ 
+-  const { RiveComponent, isLoading } = useBackupDeviceAnimation(userDeviceCount)
++  const { RiveComponent } = useBackupDeviceAnimation(userDeviceCount)
+ 
+   return (
+     <Container fullHeight>
+@@ -101,9 +101,7 @@ export const BackupOverviewScreen = ({
+             </>
+           )}
+         </VStack>
+-        <Button onClick={onFinish} loading={isLoading}>
+-          {t('continue')}
+-        </Button>
++        <Button onClick={onFinish}>{t('continue')}</Button>
+       </ContentSection>
+     </Container>
+   )
+diff --git a/core/ui/vault/backup/hooks/useBackupDeviceAnimation.ts b/core/ui/vault/backup/hooks/useBackupDeviceAnimation.ts
+index 30161c4..9257a29 100644
+--- a/core/ui/vault/backup/hooks/useBackupDeviceAnimation.ts
++++ b/core/ui/vault/backup/hooks/useBackupDeviceAnimation.ts
+@@ -5,13 +5,12 @@ import { getBackupDeviceAnimationSource } from '../getBackupAnimationSource'
+ export const useBackupDeviceAnimation = (userDeviceCount: number) => {
+   const animationSource = getBackupDeviceAnimationSource(userDeviceCount)
+ 
+-  const { RiveComponent, rive } = useRive({
++  const { RiveComponent } = useRive({
+     src: `/core/animations/${animationSource}.riv`,
+     autoplay: true,
+   })
+ 
+   return {
+     RiveComponent,
+-    isLoading: !rive,
+   }
+ }
 diff --git a/core/ui/vault/create/setup-vault/DeviceCountPicker.tsx b/core/ui/vault/create/setup-vault/DeviceCountPicker.tsx
-index 724030f..25352b1 100644
+index 724030f..66bbaea 100644
 --- a/core/ui/vault/create/setup-vault/DeviceCountPicker.tsx
 +++ b/core/ui/vault/create/setup-vault/DeviceCountPicker.tsx
-@@ -1,10 +1,11 @@
+@@ -1,17 +1,14 @@
  import { DeviceSelectionTip } from '@core/ui/vault/create/setup-vault/DeviceSelectionTip'
- import { useDeviceSelectionAnimation } from '@core/ui/vault/create/setup-vault/hooks/useDeviceSelectionAnimation'
+-import { useDeviceSelectionAnimation } from '@core/ui/vault/create/setup-vault/hooks/useDeviceSelectionAnimation'
++import { getVaultSetupAnimationSource } from '@core/ui/vault/create/setup-vault/vault-setup-overview/getVaultSetupAnimationSource'
 +import { getVaultSetupVariant } from '@core/ui/vault/create/setup-vault/vault-setup-overview/getVaultSetupVariant'
++import { Animation } from '@lib/ui/animations/Animation'
  import { Button } from '@lib/ui/buttons/Button'
  import { ScreenLayout } from '@lib/ui/layout/ScreenLayout/ScreenLayout'
  import { VStack } from '@lib/ui/layout/Stack'
- import { getColor } from '@lib/ui/theme/getters'
+-import { getColor } from '@lib/ui/theme/getters'
 -import { PointerEvent, ReactNode, useRef } from 'react'
-+import { PointerEvent, ReactNode, useEffect, useRef, useState } from 'react'
++import { ReactNode, useState } from 'react'
  import { useTranslation } from 'react-i18next'
  import styled from 'styled-components'
  
-@@ -93,9 +94,21 @@ export const DeviceCountPicker = ({
-   const {
-     RiveComponent,
-     isSelectionReady,
--    selectedDeviceCount,
-+    selectedDeviceCount: animatedIndex,
-     setSelectedDeviceCount,
-   } = useDeviceSelectionAnimation({ initialIndex })
-+  // Stop waiting for Rive if the device slider cannot initialize. Keep the
-+  // manual choice even if the animation finishes loading afterwards.
-+  const [manualIndex, setManualIndex] = useState<number>()
-+  useEffect(() => {
-+    if (isSelectionReady || manualIndex !== undefined) return
-+    const timer = setTimeout(
-+      () => setManualIndex(initialIndex ?? minSelectableIndex),
-+      2000
-+    )
-+    return () => clearTimeout(timer)
-+  }, [initialIndex, isSelectionReady, manualIndex, minSelectableIndex])
-+  const selectedDeviceCount = manualIndex ?? animatedIndex
-   const isDraggingSliderRef = useRef(false)
+-const animationMaxWidth = 400
+-const sliderMinY = 0.35
+-const sliderMaxY = 0.45
+-
+ const GradientWrapper = styled.div`
+   position: relative;
+   height: 100%;
+@@ -38,45 +35,22 @@ const TopGradient = styled.div`
+   pointer-events: none;
+ `
  
-   const isWithinSliderBand = (event: PointerEvent<HTMLCanvasElement>) => {
-@@ -138,8 +151,33 @@ export const DeviceCountPicker = ({
-             data-selection-ready={isSelectionReady}
+-const AnimationContainer = styled.div`
+-  position: relative;
+-  display: flex;
+-  justify-content: center;
+-  align-items: center;
++const Preview = styled.div`
++  pointer-events: none;
+   width: 100%;
+-  max-width: ${animationMaxWidth}px;
+-  aspect-ratio: ${animationMaxWidth} / 600;
+-`
+-
+-// The device cards + slider label live inside the Rive artboard, so a
+-// "threshold not met" state is drawn on top of that region instead.
+-const BelowMinOverlay = styled.div`
+-  position: absolute;
+-  left: 0;
+-  right: 0;
+-  top: 45%;
+-  bottom: 0;
+-  background: ${getColor('background')};
+-  display: flex;
+-  flex-direction: column;
+-  align-items: center;
++  height: clamp(0px, 100vh - 480px, 220px);
+ `
+ 
+ type DeviceCountPickerProps = {
+   onBack: () => void
+   onSubmit: (selectedDeviceCount: number) => void
+-  /** Rive `Index` to seed the slider with (0 = 1 device). */
++  /** Zero-based device choice (0 = Fast Vault, 3 = 4+ devices). */
+   initialIndex?: number
+-  /** Lowest slider index that may be submitted; below it the CTA is disabled. */
++  /** Lowest index that may be submitted; below it the CTA is disabled. */
+   minSelectableIndex?: number
+   submitText?: ReactNode
+   /** CTA label shown (disabled) while the selection is below `minSelectableIndex`. */
+   belowMinSubmitText?: ReactNode
+-  /**
+-   * Rendered over the Rive device-card region while the selection is below
+-   * `minSelectableIndex` (receives the current slider index) — used to draw the
+-   * "Threshold not met" card.
+-   */
+   renderBelowMin?: (selectedDeviceCount: number) => ReactNode
+ }
+ 
+@@ -90,32 +64,17 @@ export const DeviceCountPicker = ({
+   renderBelowMin,
+ }: DeviceCountPickerProps) => {
+   const { t } = useTranslation()
+-  const {
+-    RiveComponent,
+-    isSelectionReady,
+-    selectedDeviceCount,
+-    setSelectedDeviceCount,
+-  } = useDeviceSelectionAnimation({ initialIndex })
+-  const isDraggingSliderRef = useRef(false)
+-
+-  const isWithinSliderBand = (event: PointerEvent<HTMLCanvasElement>) => {
+-    const bounds = event.currentTarget.getBoundingClientRect()
+-    const pointerY = (event.clientY - bounds.top) / bounds.height
+-
+-    return pointerY >= sliderMinY && pointerY <= sliderMaxY
+-  }
+-
+-  const updateSliderSelection = (event: PointerEvent<HTMLCanvasElement>) => {
+-    const bounds = event.currentTarget.getBoundingClientRect()
+-    setSelectedDeviceCount(((event.clientX - bounds.left) / bounds.width) * 3)
+-  }
+-
++  const [selectedDeviceCount, setSelectedDeviceCount] = useState(
++    initialIndex ?? minSelectableIndex
++  )
++  const preview = getVaultSetupAnimationSource(selectedDeviceCount)
+   const isBelowMin = selectedDeviceCount < minSelectableIndex
+ 
+   return (
+     <GradientWrapper>
+       <TopGradient />
+       <ScreenLayout
++        title={t('devices')}
+         onBack={onBack}
+         footer={
+           <VStack gap={16} fullWidth alignItems="center">
+@@ -133,41 +92,46 @@ export const DeviceCountPicker = ({
+         }
+       >
+         <VStack flexGrow alignItems="center" justifyContent="center">
+-          <AnimationContainer
++          <VStack
++            fullWidth
++            gap={12}
++            style={{ maxWidth: 400 }}
+             data-testid="device-count-picker"
+-            data-selection-ready={isSelectionReady}
              data-selection-index={selectedDeviceCount}
            >
-+            {manualIndex !== undefined && (
-+              <VStack fullWidth gap={12} data-testid="manual-device-picker">
-+                {[0, 1, 2, 3].map(index => {
-+                  const { key } = getVaultSetupVariant(index)
-+                  return (
-+                    <Button
-+                      key={key}
-+                      kind={index === manualIndex ? 'primary' : 'secondary'}
-+                      aria-pressed={index === manualIndex}
-+                      disabled={index < minSelectableIndex}
-+                      onClick={() => setManualIndex(index)}
-+                    >
-+                      {t(`vaultSetupOverview.${key}.badgeTitle`)} ·{' '}
-+                      {index
-+                        ? t(`vaultSetupOverview.${key}.badgeSubtitle`)
-+                        : t('vaultSetupOverview.fast.feature1Title')}
-+                    </Button>
-+                  )
-+                })}
-+              </VStack>
-+            )}
-             <RiveComponent
+-            <RiveComponent
 -              style={{ width: '100%', height: '100%' }}
-+              style={{
-+                width: '100%',
-+                height: '100%',
-+                display: manualIndex === undefined ? undefined : 'none',
-+              }}
-               onPointerDown={event => {
-                 if (isWithinSliderBand(event)) {
-                   updateSliderSelection(event)
-@@ -162,7 +200,7 @@ export const DeviceCountPicker = ({
-                 isDraggingSliderRef.current = false
-               }}
-             />
--            {isBelowMin && renderBelowMin ? (
-+            {manualIndex === undefined && isBelowMin && renderBelowMin ? (
-               <BelowMinOverlay>
-                 {renderBelowMin(selectedDeviceCount)}
-               </BelowMinOverlay>
+-              onPointerDown={event => {
+-                if (isWithinSliderBand(event)) {
+-                  updateSliderSelection(event)
+-                  const canvas = event.target
+-                  if (canvas instanceof HTMLCanvasElement) {
+-                    canvas.setPointerCapture(event.pointerId)
+-                  }
+-                  isDraggingSliderRef.current = true
+-                }
+-              }}
+-              onPointerMove={event => {
+-                if (isDraggingSliderRef.current) {
+-                  updateSliderSelection(event)
+-                }
+-              }}
+-              onPointerUp={() => {
+-                isDraggingSliderRef.current = false
+-              }}
+-              onPointerCancel={() => {
+-                isDraggingSliderRef.current = false
+-              }}
+-            />
+             {isBelowMin && renderBelowMin ? (
+-              <BelowMinOverlay>
+-                {renderBelowMin(selectedDeviceCount)}
+-              </BelowMinOverlay>
+-            ) : null}
+-          </AnimationContainer>
++              renderBelowMin(selectedDeviceCount)
++            ) : (
++              <Preview aria-hidden>
++                <Animation
++                  key={preview}
++                  src={`/core/animations/${preview}.riv`}
++                  stateMachines="State Machine 1"
++                />
++              </Preview>
++            )}
++            <VStack fullWidth gap={12} data-testid="manual-device-picker">
++              {[0, 1, 2, 3].map(index => {
++                const { key } = getVaultSetupVariant(index)
++                return (
++                  <Button
++                    key={key}
++                    style={{ height: 'auto', padding: '10px 12px' }}
++                    kind={
++                      index === selectedDeviceCount ? 'primary' : 'secondary'
++                    }
++                    aria-pressed={index === selectedDeviceCount}
++                    onClick={() => setSelectedDeviceCount(index)}
++                  >
++                    {t(`vaultSetupOverview.${key}.badgeTitle`)} ·{' '}
++                    {index
++                      ? t(`vaultSetupOverview.${key}.badgeSubtitle`)
++                      : t('vaultSetupOverview.fast.feature1Title')}
++                  </Button>
++                )
++              })}
++            </VStack>
++          </VStack>
+         </VStack>
+       </ScreenLayout>
+     </GradientWrapper>
+diff --git a/core/ui/vault/create/setup-vault/hooks/deviceSelectionAnimationSource.ts b/core/ui/vault/create/setup-vault/hooks/deviceSelectionAnimationSource.ts
+deleted file mode 100644
+index 34db95e..0000000
+--- a/core/ui/vault/create/setup-vault/hooks/deviceSelectionAnimationSource.ts
++++ /dev/null
+@@ -1 +0,0 @@
+-export const deviceSelectionAnimationSource = 'devices-component' as const
+diff --git a/core/ui/vault/create/setup-vault/hooks/useDeviceSelectionAnimation.ts b/core/ui/vault/create/setup-vault/hooks/useDeviceSelectionAnimation.ts
+deleted file mode 100644
+index faa0f55..0000000
+--- a/core/ui/vault/create/setup-vault/hooks/useDeviceSelectionAnimation.ts
++++ /dev/null
+@@ -1,123 +0,0 @@
+-import {
+-  Fit,
+-  Layout,
+-  useRive,
+-  useViewModel,
+-  useViewModelInstance,
+-  useViewModelInstanceNumber,
+-} from '@rive-app/react-webgl2'
+-import { useEffect, useRef } from 'react'
+-
+-import { deviceSelectionAnimationSource } from './deviceSelectionAnimationSource'
+-
+-const triggerHapticFeedback = () => {
+-  if ('vibrate' in navigator) {
+-    navigator.vibrate(10)
+-  }
+-}
+-
+-const maxDeviceSelectionIndex = 3
+-
+-type UseDeviceSelectionAnimationInput = {
+-  /** Rive `Index` to seed the slider with once the animation loads. */
+-  initialIndex?: number
+-}
+-
+-export const useDeviceSelectionAnimation = ({
+-  initialIndex,
+-}: UseDeviceSelectionAnimationInput = {}) => {
+-  const { RiveComponent, rive } = useRive({
+-    src: `/core/animations/${deviceSelectionAnimationSource}.riv`,
+-    autoplay: true,
+-    // The state-machine handlers use the default view model. Bind it before
+-    // Rive exposes the interactive canvas, rather than after React effects run.
+-    autoBind: true,
+-    stateMachines: ['State Machine 1'],
+-    layout: new Layout({
+-      fit: Fit.Layout,
+-    }),
+-  })
+-
+-  const viewModel = useViewModel(rive, { useDefault: true })
+-
+-  const viewModelInstance = useViewModelInstance(viewModel, {
+-    useDefault: true,
+-    rive,
+-  })
+-
+-  const indexProperty = useViewModelInstanceNumber('Index', viewModelInstance)
+-
+-  const setSelectedDeviceCount = (count: number) => {
+-    if (indexProperty.value === null) return
+-
+-    const selectedDeviceCount = Math.min(
+-      Math.max(0, Math.round(count)),
+-      maxDeviceSelectionIndex
+-    )
+-
+-    // `autoBind` owns the instance the state machine renders. Keep its
+-    // property and the React observer in sync when the slider is dragged.
+-    const boundIndexProperty = rive?.viewModelInstance?.number('Index')
+-    if (boundIndexProperty) {
+-      boundIndexProperty.value = selectedDeviceCount
+-    }
+-
+-    indexProperty.setValue(selectedDeviceCount)
+-  }
+-
+-  const didSeedRef = useRef(false)
+-
+-  useEffect(() => {
+-    if (
+-      initialIndex === undefined ||
+-      didSeedRef.current ||
+-      indexProperty.value === null
+-    ) {
+-      return
+-    }
+-
+-    // `autoBind` renders from Rive's bound default instance. Seed that
+-    // instance too so revisiting this screen preserves the visible selection.
+-    const boundIndexProperty = rive?.viewModelInstance?.number('Index')
+-    if (boundIndexProperty) {
+-      boundIndexProperty.value = initialIndex
+-    }
+-
+-    indexProperty.setValue(initialIndex)
+-    didSeedRef.current = true
+-  }, [initialIndex, indexProperty, rive])
+-
+-  const previousIndexRef = useRef<number | null>(null)
+-
+-  useEffect(() => {
+-    const currentIndex = indexProperty?.value ?? 0
+-
+-    if (
+-      previousIndexRef.current !== null &&
+-      previousIndexRef.current !== currentIndex
+-    ) {
+-      triggerHapticFeedback()
+-    }
+-
+-    previousIndexRef.current = currentIndex
+-  }, [indexProperty?.value])
+-
+-  useEffect(() => {
+-    if (!rive) return
+-    rive.resizeDrawingSurfaceToCanvas()
+-
+-    const onResize = () => {
+-      rive.resizeDrawingSurfaceToCanvas()
+-    }
+-
+-    window.addEventListener('resize', onResize)
+-    return () => window.removeEventListener('resize', onResize)
+-  }, [rive])
+-
+-  return {
+-    RiveComponent,
+-    isSelectionReady: indexProperty.value !== null,
+-    selectedDeviceCount: indexProperty?.value ?? 0,
+-    setSelectedDeviceCount,
+-  }
+-}
 diff --git a/core/ui/vault/create/setup-vault/vault-setup-overview/VaultSetupOverviewContent.tsx b/core/ui/vault/create/setup-vault/vault-setup-overview/VaultSetupOverviewContent.tsx
 index 3dcad85..14139b1 100644
 --- a/core/ui/vault/create/setup-vault/vault-setup-overview/VaultSetupOverviewContent.tsx

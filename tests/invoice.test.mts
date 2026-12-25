@@ -250,3 +250,96 @@ test('capture permission fallback cannot remove previously verified QR evidence'
     delete globalThis.chrome
   }
 })
+
+test('invoice diagnostics distinguish missing assets and unclear networks', () => {
+  const issues: string[] = []
+  const issue = (code: string) => issues.push(code)
+  assert.equal(detectInvoice(page(invoice), [], [eth], issue), undefined)
+  assert.equal(
+    detectInvoice(page('Pay 12 USDC ' + address), [], coins, issue),
+    undefined
+  )
+  assert.equal(
+    detectInvoice(page(invoice + ' BEP20'), [], coins, issue),
+    undefined
+  )
+  assert.deepEqual(detectInvoice(page(invoice), [], coins, issue), expected)
+  assert.deepEqual(issues, [
+    'asset-unavailable',
+    'network-unclear',
+    'ambiguous',
+  ])
+})
+
+test('missing assets come from the requested network and known contract', () => {
+  const prepare = (link: string) =>
+    detectInvoice(page('', [link]), [], [], undefined, {
+      coins: [],
+      addressFor: () => 'own',
+    })?.enable
+  assert.deepEqual(prepare(uri), [eth, usdc])
+  assert.deepEqual(prepare('bitcoin:' + btc + '?amount=0.02'), [bitcoin])
+  assert.deepEqual(prepare('solana:' + sol + '?amount=9&spl-token=' + spl.id), [
+    { ...chainFeeCoin.Solana, address: 'own' },
+    spl,
+  ])
+  assert.equal(prepare(uri.replace(usdc.id, other)), undefined)
+})
+
+test('a verified click prepares only the missing network and payment asset', async () => {
+  const bnb = { ...chainFeeCoin.BSC, address: 'own' }
+  const click = { tab: 1, documentKey: 'one', ticket: 'clicked' }
+  const wallet = (coins, sender = 'own') => ({
+    coins,
+    addressFor: chain => (chain === 'BSC' ? sender : undefined),
+  })
+  let ticket = click.ticket
+  let text = payment
+  globalThis.chrome = {
+    tabs: {
+      query: async () => [
+        { id: 1, windowId: 1, url: 'https://invoice.test', status: 'complete' },
+      ],
+      sendMessage: async () => ({ ...page(text), ticket }),
+    },
+  }
+  const scan = active => scanInvoice(active, click, wallet(active))
+  try {
+    assert.equal(await scanInvoice([eth]), undefined)
+    assert.equal(
+      await scanInvoice([eth], click, wallet([eth], null)),
+      undefined
+    )
+    assert.equal(
+      await scanInvoice([eth], click, wallet([eth], address)),
+      undefined
+    )
+    for (const hidden of [bnb, usdt]) {
+      assert.equal(
+        await scanInvoice(
+          [eth],
+          click,
+          wallet([eth, { ...hidden, isHidden: true }])
+        ),
+        undefined
+      )
+    }
+    assert.equal(
+      await scanInvoice([bnb], click, wallet([bnb, { ...usdt, id: other }])),
+      undefined
+    )
+    assert.deepEqual((await scan([eth]))?.enable, [bnb, usdt])
+    assert.deepEqual((await scan([bnb]))?.enable, [usdt])
+    assert.deepEqual((await scan([usdt]))?.enable, [bnb])
+    const match = await scan([bnb, usdt])
+    assert.equal(match?.enable, undefined)
+    assert.equal(match?.asset, key(usdt))
+    text = 'Send 3 BNB on BSC to ' + address
+    assert.deepEqual((await scan([eth]))?.enable, [bnb])
+    text = payment
+    ticket = 'different'
+    assert.equal(await scan([eth]), undefined)
+  } finally {
+    delete globalThis.chrome
+  }
+})
