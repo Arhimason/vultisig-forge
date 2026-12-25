@@ -200,6 +200,39 @@ test('combine partial balances, no double spending', async () => {
   sources[1].excluded = true
   assert.deepEqual(await search(sources), [])
 })
+test('extended search can skip two small stablecoins to fill three useful slots', async () => {
+  const target = coin('BSC', 0n)
+  const large = [
+    coin('Solana', 4200n),
+    coin('Base', 3990n),
+    coin('Avalanche', 3020n),
+  ]
+  const assets = [
+    target,
+    coin('Ethereum', 10n),
+    coin('Ethereum', 150n, 'USDC'),
+    coin('Ethereum', 120n, 'USDT'),
+    ...large,
+  ]
+  let calls = 0
+  const quote: Parameters<typeof search>[1] = async (a, b, n) => {
+    calls++
+    return rate(a, b, n)
+  }
+  assert.deepEqual(await search(assets, quote, 10n, false), [])
+  assert.ok(calls <= 8)
+  calls = 0
+  const plans = await search(assets, quote)
+  assert.ok(calls <= 30 && plans.length > 0)
+  for (const { steps } of plans) {
+    assert.equal(steps.length, 3)
+    assert.deepEqual(new Set(steps.map(s => s.from)), new Set(large))
+    assert.equal(steps.reduce((sum, step) => sum + step.output, 0n), 10061n)
+    assert.ok(steps.every(s => s.input + stepReserve(s) <= s.from.balance))
+  }
+  large[2].excluded = true
+  assert.deepEqual(await search(assets), [])
+})
 test('reverse quote converges with a flat bridge charge', async () => {
   const [plan] = await search(
     [coin('BSC', 0n), coin('Solana', 12000n)],

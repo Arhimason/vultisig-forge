@@ -1794,10 +1794,10 @@ index 0000000..e43a6ea
 +  useTranslation().i18n.language?.startsWith('ru') ? ru : en
 diff --git a/core/ui/vault/swap/magic/plan.ts b/core/ui/vault/swap/magic/plan.ts
 new file mode 100644
-index 0000000..a624af8
+index 0000000..f7d5fe0
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/plan.ts
-@@ -0,0 +1,527 @@
+@@ -0,0 +1,542 @@
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +import type { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
 +
@@ -2253,22 +2253,24 @@ index 0000000..a624af8
 +    if (plans.length) break
 +  }
 +  pending.sort((a, b) => Number(free(target, b) - free(target, a)))
-+  await Promise.all(
-+    pending.slice(0, deep ? 3 : 0).map(async path => {
-+      let current = path
-+      for (const source of sources.slice(0, limit)) {
-+        if (current.some(s => s.kind !== 'gas' && s.from === source)) continue
-+        const next = await extend(current, source)
-+        if (!next) continue
-+        current = next
-+        if (free(target, current) >= 0n) {
-+          plans.push(finish(current))
-+          break
-+        }
-+        if (current.filter(s => s.kind === 'swap').length >= 3) break
++  const combine = async (path: Step[], candidates: Iterable<Asset>) => {
++    let current = path
++    for (const source of candidates) {
++      if (current.some(s => s.kind !== 'gas' && s.from === source)) continue
++      const next = await extend(current, source)
++      if (!next) continue
++      current = next
++      if (free(target, current) >= 0n) {
++        plans.push(finish(current))
++        break
 +      }
-+    })
-+  )
++      if (current.filter(s => s.kind === 'swap').length >= 3) break
++    }
++  }
++  if (deep) {
++    const preferred = sources.slice(0, limit)
++    await Promise.all(pending.slice(0, 3).map(path => combine(path, preferred)))
++  }
 +  // If the gas purchase crowded out a payment from the same source, use
 +  // the observed rate to price the invoice first. Keep one probe for gas.
 +  // Both legs need affordable, exact quotes. Execution still starts with gas.
@@ -2303,6 +2305,19 @@ index 0000000..a624af8
 +        break
 +      }
 +    }
++  }
++  // Small high-priority balances can consume all three slots. Retry with
++  // the strongest observed fills, counting a source once across gas options.
++  if (deep && !plans.length && pending.length > 1) {
++    const leaders = new Map<Asset, Step[]>()
++    for (const path of pending) {
++      const first = path.find(step => step.kind !== 'gas')
++      if (first && !leaders.has(first.from)) leaders.set(first.from, path)
++    }
++    const ranked = new Set([...leaders.keys(), ...sources.slice(0, limit)])
++    await Promise.all(
++      [...leaders.values()].slice(0, 3).map(path => combine(path, ranked))
++    )
 +  }
 +  signal.throwIfAborted()
 +  return plans.sort(
