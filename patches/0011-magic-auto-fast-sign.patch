@@ -378,7 +378,7 @@ index 2054e2e..e9ace34 100644
                <ReviewTerms
                  terms={terms}
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index 05c3661..0b01284 100644
+index c091db0..5e95590 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
 @@ -9,6 +9,7 @@ import { getColor } from '@lib/ui/theme/getters'
@@ -433,8 +433,8 @@ index 05c3661..0b01284 100644
    )
    const prices = useCoinPricesQuery({ coins, fiatCurrency: 'usd' })
    const [review, setReview] =
--    useState<Pick<ReviewInput, 'entry' | 'step' | 'from'>>()
-+    useState<Pick<ReviewInput, 'entry' | 'step' | 'from' | 'automatic'>>()
+-    useState<Pick<ReviewInput, 'entry' | 'steps' | 'from'>>()
++    useState<Pick<ReviewInput, 'entry' | 'steps' | 'from' | 'automatic'>>()
    const [pending, setPending] = useState<Pending>()
    const [loaded, setLoaded] = useState(false)
    const [goal, setGoal] = useState<Goal>({
@@ -497,27 +497,27 @@ index 05c3661..0b01284 100644
      const task = new AbortController()
      controller.current = task
      setError('')
-@@ -351,10 +395,58 @@ export function Magic() {
+@@ -352,10 +396,58 @@ export function Magic() {
      const entry = { ...base, phase: 'review' as const, leg }
      task.signal.throwIfAborted()
      await save(prev, entry)
--    if (!task.signal.aborted) setReview({ entry, step, from })
+-    if (!task.signal.aborted) setReview({ entry, steps, from })
 +    if (task.signal.aborted) return
 +    const permit = grant.current
-+    const current = { ...value, steps: value.plans[index].steps, amount }
++    const current = { ...value, steps, amount }
 +    if (
 +      !permit ||
 +      permit.scope !== scope ||
 +      !matchesRoute(permit, entry, current)
 +    ) {
 +      revoke()
-+      setReview({ entry, step, from })
++      setReview({ entry, steps, from })
 +      return
 +    }
 +    const { signal } = permit.controller
 +    setReview({
 +      entry,
-+      step,
++      steps,
 +      from,
 +      automatic: {
 +        signal,
@@ -525,7 +525,7 @@ index 05c3661..0b01284 100644
 +        remember: permit.prefs.remember,
 +        cancel: () => {
 +          permit.controller.abort()
-+          setReview(r => (r?.entry === entry ? { entry, step, from } : r))
++          setReview(r => (r?.entry === entry ? { entry, steps, from } : r))
 +        },
 +        check: async (p, estimate) => {
 +          if (
@@ -557,7 +557,7 @@ index 05c3661..0b01284 100644
      const task = new AbortController()
      controller.current = task
      setBusy(true)
-@@ -425,7 +517,7 @@ export function Magic() {
+@@ -419,7 +511,7 @@ export function Magic() {
      return () => task.abort()
    }, [pending, creditCoin, c.session, scope])
  
@@ -566,7 +566,7 @@ index 05c3661..0b01284 100644
      return (
        <Review
          {...review}
-@@ -434,6 +526,8 @@ export function Magic() {
+@@ -428,6 +520,8 @@ export function Magic() {
          update={update}
          fail={fail}
          close={() => {
@@ -575,7 +575,7 @@ index 05c3661..0b01284 100644
            setReview(undefined)
            if (!review.entry.history.length) void save(review.entry).catch(fail)
          }}
-@@ -651,7 +745,13 @@ export function Magic() {
+@@ -645,7 +739,13 @@ export function Magic() {
                  </section>
                  {!!pending.history.length && <Receipt entry={pending} />}
                  {(pending.phase === 'review' || pending.phase === 'replan') && (
@@ -590,7 +590,7 @@ index 05c3661..0b01284 100644
                      {c.retry}
                    </Button>
                  )}
-@@ -730,7 +830,10 @@ export function Magic() {
+@@ -724,7 +824,10 @@ export function Magic() {
                            {c.cost}
                            <select
                              value={selected}
@@ -602,7 +602,7 @@ index 05c3661..0b01284 100644
                            >
                              {result.plans.map((p, i) => (
                                <option key={i} value={i}>
-@@ -796,14 +899,45 @@ export function Magic() {
+@@ -790,14 +893,45 @@ export function Magic() {
                        </section>
                        {(next || goal.pay) && (
                          <>
@@ -651,7 +651,7 @@ index 05c3661..0b01284 100644
                          </>
                        )}
 diff --git a/core/ui/vault/swap/magic/Review.tsx b/core/ui/vault/swap/magic/Review.tsx
-index 3616c4d..b4c9df5 100644
+index 029d01f..fbdb77b 100644
 --- a/core/ui/vault/swap/magic/Review.tsx
 +++ b/core/ui/vault/swap/magic/Review.tsx
 @@ -4,6 +4,7 @@ import { getKeysignSwapPayload } from '@vultisig/core-mpc/keysign/swap/getKeysig
@@ -695,31 +695,27 @@ index 3616c4d..b4c9df5 100644
      </NavigationProvider>
    )
  }
-@@ -110,6 +121,7 @@ function Sign({
+@@ -111,6 +122,7 @@ function Sign({
    fail,
-   step,
+   steps,
    checkInvoice,
 +  automatic,
  }: ReviewInput) {
    const [{ keysignPayload, swapQuote }] = useCoreViewState<'keysign'>()
    const c = useMagicCopy()
-@@ -162,6 +174,7 @@ function Sign({
+@@ -164,9 +176,11 @@ function Sign({
              ).catch(() => undefined)
            : undefined,
        ])
 +      if (automatic && !(await automatic.check(p, estimated))) throw Error()
        if (goal.source && !(await checkInvoice())) throw Error()
-       if (
-         step &&
-@@ -170,6 +183,7 @@ function Sign({
-           step.quote.expiresAt <= Date.now())
-       )
+       if (step && (balance !== step.to.balance || !hasCurrentQuotes(steps)))
          throw Error()
 +      if (automatic?.signal.aborted) throw Error()
        const signing: Pending = {
          ...entry,
          id: crypto.randomUUID(),
-@@ -181,6 +195,7 @@ function Sign({
+@@ -178,6 +192,7 @@ function Sign({
          },
        }
        if (!(await changePending(scope, entry.id, signing))) throw Error()
@@ -727,7 +723,7 @@ index 3616c4d..b4c9df5 100644
        setLocked(signing)
      }
      void claim().catch(() => block(true))
-@@ -193,8 +208,12 @@ function Sign({
+@@ -190,8 +205,12 @@ function Sign({
      publicKey,
      walletCore,
      checkInvoice,

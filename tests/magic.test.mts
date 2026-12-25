@@ -106,6 +106,11 @@ test('the whole route needs live quotes with matching inputs before the gas purc
   assert.ok(hasCurrentQuotes([], 400))
   assert.ok(hasCurrentQuotes([gas, payment], 199))
   assert.equal(hasCurrentQuotes([gas, payment], 200), false)
+  for (const expires of [NaN, Infinity])
+    assert.equal(
+      hasCurrentQuotes([gas, leg(target, 10050n, expires)], 100),
+      false
+    )
   assert.equal(hasCurrentQuotes([{ ...gas, input: 12n }, payment], 100), false)
   assert.equal(
     hasCurrentQuotes([gas, { ...payment, quote: undefined }], 100),

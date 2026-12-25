@@ -326,10 +326,10 @@ index 1d3ffd6..edd6555 100644
        />
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
 new file mode 100644
-index 0000000..a7b3f27
+index 0000000..ffccfab
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/Magic.tsx
-@@ -0,0 +1,1014 @@
+@@ -0,0 +1,1008 @@
 +import { useTransactionRecordsQuery } from '@core/ui/storage/transactionHistory'
 +import { Button } from '@lib/ui/buttons/Button'
 +import { borderRadius } from '@lib/ui/css/borderRadius'
@@ -393,7 +393,7 @@ index 0000000..a7b3f27
 +  )
 +  const prices = useCoinPricesQuery({ coins, fiatCurrency: 'usd' })
 +  const [review, setReview] =
-+    useState<Pick<ReviewInput, 'entry' | 'step' | 'from'>>()
++    useState<Pick<ReviewInput, 'entry' | 'steps' | 'from'>>()
 +  const [pending, setPending] = useState<Pending>()
 +  const [loaded, setLoaded] = useState(false)
 +  const [goal, setGoal] = useState<Goal>({
@@ -559,7 +559,8 @@ index 0000000..a7b3f27
 +    task: AbortController,
 +    prev?: Pending
 +  ) {
-+    const step = value.plans[index].steps[0]
++    const { steps } = value.plans[index]
++    const step = steps[0]
 +    const { dest, fee, sendGas, assets } = value
 +    const history = prev?.history ?? []
 +    const baseUsd =
@@ -573,7 +574,7 @@ index 0000000..a7b3f27
 +    const gas = assets.find(a => a.chain === from.chain && !a.id)
 +    if (!gas) throw Error()
 +    if (step) {
-+      if (!hasCurrentQuotes(value.plans[index].steps) || history.length >= 12) {
++      if (!hasCurrentQuotes(steps) || history.length >= 12) {
 +        setResult(undefined)
 +        setError(c.changed)
 +        return
@@ -626,7 +627,7 @@ index 0000000..a7b3f27
 +    const entry = { ...base, phase: 'review' as const, leg }
 +    task.signal.throwIfAborted()
 +    await save(prev, entry)
-+    if (!task.signal.aborted) setReview({ entry, step, from })
++    if (!task.signal.aborted) setReview({ entry, steps, from })
 +  }
 +  async function proceed() {
 +    if (!target || !plan || !result || busy) return
@@ -639,15 +640,8 @@ index 0000000..a7b3f27
 +      const checked = new Set([
 +        result.dest,
 +        result.fee,
-+        ...(next
-+          ? [
-+              next.from,
-+              next.to,
-+              ...result.assets.filter(
-+                a => a.chain === next.from.chain && !a.id
-+              ),
-+            ]
-+          : []),
++        ...plan.gas.map(row => row.coin),
++        ...plan.steps.flatMap(s => [s.from, s.to]),
 +      ])
 +      const stale = await Promise.all(
 +        [...checked].map(
@@ -1444,10 +1438,10 @@ index 0000000..e745224
 +}
 diff --git a/core/ui/vault/swap/magic/Review.tsx b/core/ui/vault/swap/magic/Review.tsx
 new file mode 100644
-index 0000000..c34ca54
+index 0000000..614672b
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/Review.tsx
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,202 @@
 +import { NavigationProvider, useNavigation } from '@lib/ui/navigation/state'
 +import { extractCoinKey } from '@vultisig/core-chain/coin/Coin'
 +import { getKeysignSwapPayload } from '@vultisig/core-mpc/keysign/swap/getKeysignSwapPayload'
@@ -1473,7 +1467,7 @@ index 0000000..c34ca54
 +import { SwapRouteOverrideProvider } from '../state/routeOverride'
 +import { SwapVerify } from '../verify/SwapVerify'
 +import { useMagicCopy } from './copy'
-+import { Asset, key, matchesPayment, Step } from './plan'
++import { Asset, hasCurrentQuotes, key, matchesPayment, Step } from './plan'
 +import { deadline, readBalance } from './portfolio'
 +import { changePending, Leg, Pending } from './session'
 +
@@ -1481,7 +1475,7 @@ index 0000000..c34ca54
 +  scope: string
 +  entry: Pending & { leg: Leg }
 +  from: Asset
-+  step?: Step
++  steps: Step[]
 +  close: () => void
 +  update: (p: Pending) => void
 +  fail: () => void
@@ -1492,7 +1486,7 @@ index 0000000..c34ca54
 +export function Review(props: ReviewInput) {
 +  const {
 +    entry: { leg, goal },
-+    step,
++    steps: [step],
 +    from,
 +  } = props
 +  const view = step
@@ -1526,7 +1520,8 @@ index 0000000..c34ca54
 +
 +function ReviewBody(props: ReviewInput) {
 +  const [{ history }] = useNavigation()
-+  const { step, close, entry } = props
++  const { steps, close, entry } = props
++  const step = steps[0]
 +  if (history[history.length - 1].id === 'keysign') return <Sign {...props} />
 +  if (step) {
 +    if (!step.quote) return null
@@ -1551,7 +1546,7 @@ index 0000000..c34ca54
 +  )
 +}
 +
-+function Sign({ entry, scope, update, close, fail, step }: ReviewInput) {
++function Sign({ entry, scope, update, close, fail, steps }: ReviewInput) {
 +  const [{ keysignPayload, swapQuote }] = useCoreViewState<'keysign'>()
 +  const c = useMagicCopy()
 +  const walletCore = useAssertWalletCore()
@@ -1564,6 +1559,7 @@ index 0000000..c34ca54
 +    once.current = true
 +    async function claim() {
 +      const { goal, leg } = entry
++      const step = steps[0]
 +      if (!('keysign' in keysignPayload)) throw Error()
 +      const p = keysignPayload.keysign
 +      const asset = key(getKeysignCoin(p))
@@ -1574,7 +1570,7 @@ index 0000000..c34ca54
 +        if (
 +          !step.quote ||
 +          swapQuote !== step.quote ||
-+          step.quote.expiresAt <= Date.now() ||
++          !hasCurrentQuotes(steps) ||
 +          !data?.toCoin ||
 +          data.fromAmount !== leg.input ||
 +          p.toAmount !== leg.input ||
@@ -1603,12 +1599,7 @@ index 0000000..c34ca54
 +            ).catch(() => undefined)
 +          : undefined,
 +      ])
-+      if (
-+        step &&
-+        (balance !== step.to.balance ||
-+          !step.quote ||
-+          step.quote.expiresAt <= Date.now())
-+      )
++      if (step && (balance !== step.to.balance || !hasCurrentQuotes(steps)))
 +        throw Error()
 +      const signing: Pending = {
 +        ...entry,
@@ -1624,7 +1615,7 @@ index 0000000..c34ca54
 +      setLocked(signing)
 +    }
 +    void claim().catch(() => block(true))
-+  }, [entry, keysignPayload, scope, step, swapQuote, publicKey, walletCore])
++  }, [entry, keysignPayload, scope, steps, swapQuote, publicKey, walletCore])
 +  if (blocked) return <button onClick={close}>{c.changed}</button>
 +  if (!locked) return null
 +  return (
@@ -1811,10 +1802,10 @@ index 0000000..3c46c88
 +  useTranslation().i18n.language?.startsWith('ru') ? ru : en
 diff --git a/core/ui/vault/swap/magic/plan.ts b/core/ui/vault/swap/magic/plan.ts
 new file mode 100644
-index 0000000..e598b0b
+index 0000000..e57f0c4
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/plan.ts
-@@ -0,0 +1,635 @@
+@@ -0,0 +1,637 @@
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +import type { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
 +
@@ -1854,7 +1845,9 @@ index 0000000..e598b0b
 +export const hasCurrentQuotes = (steps: Step[], now = Date.now()) =>
 +  steps.every(
 +    ({ quote, input }) =>
-+      quote?.requestedAmount === input && quote.expiresAt > now
++      quote?.requestedAmount === input &&
++      Number.isFinite(quote.expiresAt) &&
++      quote.expiresAt > now
 +  )
 +
 +export const stepReserve = (step: Step) => step.reserve ?? step.from.gas

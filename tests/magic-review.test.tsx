@@ -99,7 +99,8 @@ const setup = (
   swap = false,
   stale = false,
   invoice = false,
-  automatic = undefined
+  automatic = undefined,
+  remaining = []
 ) => {
   const entry = {
     id: 'initial',
@@ -116,8 +117,9 @@ const setup = (
       credit: swap ? { asset: key(to) } : undefined,
     },
   }
-  const store = { task: stale ? { id: 'other' } : entry }
+  const store = { task: stale ? { id: 'other' } : entry, forgeDiagnostics: [] }
   vi.stubGlobal('chrome', {
+    runtime: { id: 'test' },
     storage: {
       session: {
         get: async () => store,
@@ -131,7 +133,12 @@ const setup = (
   })
   const update = vi.fn()
   const step = swap
-    ? { from, to, input: 10n, quote: { expiresAt: Date.now() + 10000 } }
+    ? {
+        from,
+        to,
+        input: 10n,
+        quote: { requestedAmount: 10n, expiresAt: Date.now() + 10000 },
+      }
     : undefined
   render(
     <Review
@@ -139,7 +146,7 @@ const setup = (
       automatic={automatic}
       checkInvoice={async () => false}
       entry={entry}
-      step={step}
+      steps={step ? [step, ...remaining] : []}
       from={from}
       close={vi.fn()}
       update={update}
@@ -163,6 +170,7 @@ it.each([true, false])(
     const { store, update } = setup(swap)
     const finish = await screen.findByText('mock broadcast')
     expect(store.task.phase).toEqual('signing')
+    expect(store.task).not.toHaveProperty('steps')
     fireEvent.click(finish)
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1))
     expect(store.task.phase).toEqual('waiting')
@@ -179,6 +187,43 @@ it('a stale tab cannot sign', async () => {
   const { store } = setup(true, true)
   await screen.findByText('blocked')
   expect(store.task.id).toEqual('other')
+})
+it('blocks approval when a later quote expires in manual review', async () => {
+  const later = { input: 7n, quote: { requestedAmount: 7n, expiresAt: 0 } }
+  const { store } = setup(true, false, false, undefined, [later])
+  await screen.findByText('blocked')
+  expect(store.task.phase).toBe('review')
+  expect(store.forgeDiagnostics).toMatchObject([
+    { stage: 'review', result: 'quote-stale' },
+  ])
+  expect(screen.queryByText('mock broadcast')).toBeNull()
+})
+it('rechecks the whole route after refreshing automatic signing costs', async () => {
+  const later = {
+    input: 7n,
+    quote: { requestedAmount: 7n, expiresAt: Date.now() + 10000 },
+  }
+  const check = vi.fn(async () => {
+    later.quote.expiresAt = 0
+    return true
+  })
+  const { store } = setup(
+    true,
+    false,
+    false,
+    {
+      check,
+      signal: new AbortController().signal,
+    },
+    [later]
+  )
+  await screen.findByText('paused')
+  expect(check).toHaveBeenCalledTimes(1)
+  expect(store.task.phase).toBe('review')
+  expect(store.forgeDiagnostics).toMatchObject([
+    { stage: 'review', result: 'quote-stale' },
+  ])
+  expect(screen.queryByText('mock broadcast')).toBeNull()
 })
 it.each([true, false])(
   'an invoice change blocks signing (swap %s)',

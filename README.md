@@ -90,7 +90,7 @@ To compare two Magic attempts, clear the log, reload the payment page and try ag
 | `quote amount-too-small` | The amount was below a provider minimum. Magic may still find another size. |
 | `quote providers-failed` | No provider returned a usable quote for this attempt. |
 | `quote unsupported-pair` or `trading-halted` | The pair was unsupported or trading was paused. |
-| `route quote-stale` or `magic.prepare quote-stale` | A quote expired or no longer matches the planned input. Recalculate the route before starting. |
+| `route quote-stale`, `magic.prepare quote-stale` or `review quote-stale` | A quote expired or no longer matches the planned input. Recalculate the route before signing, even if the first step still looks valid. |
 | `route no-route` | No complete route was found within the search limits. Check allowed sources and try Extended. |
 | `rive.webgl2 context-lost` then `rive.canvas ok` | The graphics context was lost and the fallback loaded. |
 
