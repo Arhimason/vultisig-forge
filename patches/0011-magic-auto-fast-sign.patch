@@ -739,10 +739,10 @@ index 029d01f..fbdb77b 100644
      <KeysignMutationListenerProvider
 diff --git a/core/ui/vault/swap/magic/autoSign.ts b/core/ui/vault/swap/magic/autoSign.ts
 new file mode 100644
-index 0000000..467fb87
+index 0000000..aa887f7
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/autoSign.ts
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,220 @@
 +import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
 +import { getErc20Prices } from '@vultisig/core-chain/coin/price/evm/getErc20Prices'
 +import { getCoinPrices } from '@vultisig/core-chain/coin/price/getCoinPrices'
@@ -789,17 +789,14 @@ index 0000000..467fb87
 +export const budget = (base: number) => 1 + base * 0.03
 +
 +// Never offset a fee with a projected gain on another swap.
-+function costs(r: Route, fee?: bigint, transactions = 1) {
++function costs(r: Route, fee?: bigint) {
 +  const send = !r.steps.length && fee !== undefined ? fee : r.sendGas
 +  return (
 +    usd(r.fee, send) +
 +    r.steps.reduce((sum, s, i) => {
 +      const gas = gasFor(r, s)
 +      if (!gas) return Infinity
-+      const reserve =
-+        i === 0 && fee !== undefined
-+          ? fee * BigInt(transactions)
-+          : stepReserve(s)
++      const reserve = i === 0 && fee !== undefined ? fee : stepReserve(s)
 +      return (
 +        sum +
 +        usd(gas, reserve) +
@@ -909,9 +906,9 @@ index 0000000..467fb87
 +    )
 +      return false
 +  }
-+  const count = approval ? (approval.resetAllowanceFirst ? 3 : 2) : 1
-+  if (step?.reserve !== undefined && fee * BigInt(count) > step.reserve)
-+    return false
++  const count = approval ? (approval.resetAllowanceFirst ? 3n : 2n) : 1n
++  const totalFee = fee * count
++  if (step?.reserve !== undefined && totalFee > step.reserve) return false
 +  const assets = new Set(assetsFor(route))
 +  const ids = [...assets].flatMap(a =>
 +    a?.priceProviderId ? [a.priceProviderId] : []
@@ -956,9 +953,13 @@ index 0000000..467fb87
 +      (s.cost === null || s.estimatedFee ? Infinity : Math.max(0, s.cost)),
 +    0
 +  )
++  // A rebuilt transaction can cost more than the quote but still fit its reserve.
++  const first = current.steps[0]
 +  return (
 +    eligible(current, prefs) &&
-+    spent + costs(current, fee, count) <= budget(entry.baseUsd) &&
++    (!first ||
++      !expensiveGas({ ...first, networkFee: totalFee }, current.assets)) &&
++    spent + costs(current, totalFee) <= budget(entry.baseUsd) &&
 +    !grant.controller.signal.aborted
 +  )
 +}

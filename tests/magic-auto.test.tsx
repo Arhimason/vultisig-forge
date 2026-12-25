@@ -425,3 +425,58 @@ it('uses the displayed reserve as the automatic ceiling, including approval rese
   expect(eligible(changed({ nativeExtra: 10n }), prefs)).toBe(false)
   expect(eligible(changed({ reserve: 391n }), prefs)).toBe(false)
 })
+
+it('rechecks the fee of a gas purchase even when the new fee fits the reserve', async () => {
+  // The refreshed payload may include account rent missing from a SOL quote.
+  const sol = { ...fee, chain: 'Solana', priceProviderId: 'solana' }
+  const spl = { ...sol, id: 'test-spl', priceProviderId: 'usd-coin' }
+  prices.mockResolvedValue({ bnb: 1, solana: 1, 'usd-coin': 1 })
+  const gas = {
+    ...step,
+    from: spl,
+    kind: 'gas',
+    input: 100n,
+    output: 81n,
+    networkFee: 5n,
+    reserve: 12n,
+  }
+  const selected = { ...route, assets: [fee, token, sol, spl], steps: [gas] }
+  const grant = authorize('test', entry.goal, selected, prefs)
+  const check = n => checkBudget(grant, entry, selected, payload, n)
+  expect(eligible(selected, prefs)).toBe(true)
+  expect(await check(5n)).toBe(true)
+  expect(await check(6n)).toBe(false)
+  expect(gas.networkFee).toBe(5n)
+})
+it('counts approval and reset costs in the refreshed gas warning', async () => {
+  const eth = { ...fee, chain: 'Base', priceProviderId: 'ethereum' }
+  const dest = { ...token, chain: 'Base' }
+  prices.mockResolvedValue({ bnb: 1, ethereum: 1 })
+  const gas = { ...step, to: eth, kind: 'gas', input: 100n, output: 81n }
+  const plan = {
+    ...route,
+    assets: [fee, token, eth, dest],
+    dest,
+    fee: eth,
+    steps: [gas],
+  }
+  const grant = authorize('test', entry.goal, plan, prefs)
+  const check = resetAllowanceFirst =>
+    checkBudget(
+      grant,
+      entry,
+      plan,
+      {
+        ...payload,
+        erc20ApprovePayload: {
+          spender: 'router',
+          amount: '100',
+          resetAllowanceFirst,
+        },
+      },
+      2n
+    )
+  expect(eligible(plan, prefs)).toBe(true)
+  expect(await check(false)).toBe(true)
+  expect(await check(true)).toBe(false)
+})
