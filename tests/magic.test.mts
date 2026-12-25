@@ -818,3 +818,79 @@ test('a resized token top-up still needs both source fees at the new rate', asyn
     assert.equal(found.gas.find(row => row.coin === sol)?.remaining, sol.keep)
   }
 })
+
+test('a single gas quote can cover a local token swap and the final send', async () => {
+  // Millionths of a dollar. The bridge charges 0.015 per crossing. The local
+  // swap and send together need 0.149 plus a 0.5% buffer.
+  const target = { ...coin('BSC', 0n, 'USDT'), decimals: 6 }
+  const fee = { ...coin('BSC', 0n), decimals: 6 }
+  const token = { ...coin('BSC', 7100000n, 'USDC'), decimals: 6 }
+  const sol = { ...coin('Solana', 0n), keep: 54000n, decimals: 6 }
+  for (const deep of [false, true]) {
+    const search = async (
+      minimum: bigint,
+      maximum: bigint,
+      combinedFee = 300n
+    ) => {
+      const quotes = new Set<string>()
+      let calls = 0
+      const plans = await planPayment({
+        assets: [target, fee, token, sol],
+        target,
+        amount: 7000001n,
+        sendGas: 39000n,
+        deep,
+        bps: 50,
+        signal: new AbortController().signal,
+        quote: async (from, to, input) => {
+          const id = [from.ticker, to.ticker, input].join('/')
+          calls++
+          quotes.add(id)
+          if (from === token && to === target)
+            return { output: input, provider: 'local', reserve: 110000n }
+          if (from !== sol || to !== fee || input < minimum || input > maximum)
+            return null
+          return {
+            output: input - 15000n,
+            provider: 'bridge',
+            reserve: input > 150000n ? combinedFee : 300n,
+          }
+        },
+      })
+      assert.equal(calls, quotes.size)
+      assert.ok(calls <= (deep ? 30 : 8))
+      return plans[0]
+    }
+    sol.balance = 219045n
+    const exact = await search(100000n, 164745n)
+    assert.deepEqual(
+      exact.steps.map(s => s.input),
+      [164745n, 7035002n]
+    )
+    assert.equal(exact.gas.find(g => g.coin === sol)?.remaining, sol.keep)
+    assert.equal(exact.gas.find(g => g.coin === fee)?.remaining, 745n)
+    sol.balance--
+    assert.equal(await search(100000n, 164745n), undefined)
+
+    // If both individual quotes exist, never give up that route for an
+    // unavailable combined quote or a higher source reserve.
+    sol.balance = 250000n
+    const split = await search(16000n, 150000n)
+    const higher = await search(16000n, 185000n, 601n)
+    const single = await search(16000n, 185000n)
+    for (const plan of [split, higher])
+      assert.deepEqual(
+        plan.steps.map(s => s.kind),
+        ['gas', 'gas', 'swap']
+      )
+    assert.deepEqual(
+      single.steps.map(s => s.kind),
+      ['gas', 'swap']
+    )
+    assert.ok(single.cost < split.cost)
+    assert.ok(
+      single.steps[0].input <= split.steps[0].input + split.steps[1].input
+    )
+    assert.ok(single.steps[0].output >= 149745n)
+  }
+})

@@ -1811,10 +1811,10 @@ index 0000000..3c46c88
 +  useTranslation().i18n.language?.startsWith('ru') ? ru : en
 diff --git a/core/ui/vault/swap/magic/plan.ts b/core/ui/vault/swap/magic/plan.ts
 new file mode 100644
-index 0000000..c612e2c
+index 0000000..f2ea43d
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/plan.ts
-@@ -0,0 +1,556 @@
+@@ -0,0 +1,605 @@
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +import type { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
 +
@@ -2209,9 +2209,11 @@ index 0000000..c612e2c
 +    return [finish(active ?? starts[0])]
 +  }
 +  if (!target.price) return []
++  const sharedGas: { first: Step; second?: Step; swap: Step }[] = []
 +  async function extend(path: Step[], from: Asset) {
 +    const gas = native(from)!
 +    const next = [...path]
++    const need = -free(target, next)
 +    // Tokens need gas before their output can be credited. Never count
 +    // the proceeds of a swap as funding for that same swap.
 +    const fund = async (step: Step) => {
@@ -2223,12 +2225,21 @@ index 0000000..c612e2c
 +      if (shortage <= 0n) return true
 +      if (!from.id) return false
 +      const [topup] = await gasSteps(gas, shortage, next)
++      // A local token swap and the send may use the same gas coin.
++      // Save the full payment quote even if a second bridge is unavailable.
++      if (
++        path.length === 1 &&
++        path[0].kind === 'gas' &&
++        path[0].to === gas &&
++        step.to === target &&
++        step.output >= need
++      )
++        sharedGas.push({ first: path[0], second: topup, swap: step })
 +      if (!topup) return false
 +      next.push(topup)
 +      return true
 +    }
 +    const cap = spendable(from, next)
-+    const need = -free(target, next)
 +    const direct = await sizeSwap(from, target, cap, need, fetchQuote, 'swap', {
 +      attempts: deep ? 4 : 2,
 +    })
@@ -2349,6 +2360,44 @@ index 0000000..c612e2c
 +    await Promise.all(
 +      [...leaders.values()].slice(0, 3).map(path => combine(path, ranked))
 +    )
++  }
++  // Spend only leftover probes on a single bridge. If two quotes already
++  // work, retain them and require no increase in input, reserve or cost.
++  for (const { first, second, swap } of sharedGas) {
++    const { from } = first
++    if (second ? second.from !== from : plans.length > 0) continue
++    const full = withReserve(feeShortage + stepReserve(swap), bps)
++    const extra = Math.ceil(
++      (usd(fee, full - first.output) * Number(unit(from))) / from.price
++    )
++    if (!Number.isFinite(extra)) continue
++    const merged = await sizeSwap(
++      from,
++      fee,
++      spendable(from, []),
++      full,
++      fetchQuote,
++      'gas',
++      {
++        retryInput: first.input + (second?.input ?? BigInt(extra)),
++        attempts: second ? 1 : 3,
++      }
++    )
++    if (
++      !merged ||
++      merged.output < full ||
++      spendable(native(from)!, []) < stepReserve(merged)
++    )
++      continue
++    if (
++      second &&
++      (merged.input > first.input + second.input ||
++        stepReserve(merged) > stepReserve(first) + stepReserve(second) ||
++        cost([merged]) > cost([first, second]))
++    )
++      continue
++    plans.push(finish([merged, swap]))
++    break
 +  }
 +  signal.throwIfAborted()
 +  return plans.sort(
