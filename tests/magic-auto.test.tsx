@@ -1,0 +1,248 @@
+// @vitest-environment happy-dom
+import {
+  cleanup,
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+} from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { AutoStart } from '../../../mpc/keysign/prompt/autoStart'
+import { FastVaultStartKeysignPrompt } from '../../../mpc/keysign/prompt/FastVaultStartKeysignPrompt'
+import {
+  authorize,
+  checkBudget,
+  eligible,
+  defaultChecked,
+  matchesRoute,
+  readPreferences,
+} from './autoSign'
+
+const { navigate, prices, tokenPrices, cache } = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  prices: vi.fn(),
+  tokenPrices: vi.fn(),
+  cache: vi.fn(),
+}))
+vi.mock('@vultisig/core-chain/coin/price/getCoinPrices', () => ({
+  getCoinPrices: prices,
+}))
+vi.mock('@vultisig/core-chain/coin/price/evm/getErc20Prices', () => ({
+  getErc20Prices: tokenPrices,
+}))
+vi.mock('../../../navigation/hooks/useCoreNavigate', () => ({
+  useCoreNavigate: () => navigate,
+}))
+vi.mock('../../state/currentVault', () => ({
+  useCurrentVault: () => ({ publicKeys: { ecdsa: 'test' } }),
+}))
+vi.mock('../../../mpc/fast/passwordCache', () => ({
+  getCachedVaultPassword: cache,
+}))
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: s => s }) }))
+vi.mock('@lib/ui/buttons/Button', () => ({
+  Button: ({ onClick, children }) => (
+    <button onClick={onClick}>{children}</button>
+  ),
+}))
+vi.mock('@lib/ui/modal/Backdrop', () => ({
+  Backdrop: ({ children }) => <div>{children}</div>,
+}))
+vi.mock('@lib/ui/theme/getters', () => ({ getColor: () => () => '' }))
+vi.mock('@lib/ui/inputs/checkbox/Checkbox', () => ({
+  Checkbox: ({ value, onChange }) => (
+    <input
+      type="checkbox"
+      checked={value}
+      onChange={e => onChange(e.target.checked)}
+    />
+  ),
+}))
+vi.mock('@lib/ui/inputs/PasswordInput', () => ({ PasswordInput: () => null }))
+vi.mock('@lib/ui/text', () => ({
+  Text: ({ children }) => <span>{children}</span>,
+}))
+vi.mock('@lib/ui/icons/IconWrapper', () => ({ IconWrapper: () => null }))
+vi.mock('@lib/ui/buttons/IconButton', () => ({
+  IconButton: ({ onClick, className }) => (
+    <button className={className} onClick={onClick}>
+      cancel
+    </button>
+  ),
+}))
+const prefs = { enabled: true, remember: true, limit: 100 }
+const fee = {
+  chain: 'BSC',
+  address: 'own',
+  decimals: 2,
+  priceProviderId: 'bnb',
+  price: 1,
+  gas: 5n,
+}
+const token = { ...fee, id: '0xAb', priceProviderId: undefined }
+const route = {
+  fee,
+  assets: [fee, token],
+  dest: token,
+  amount: 10000n,
+  sendGas: 10n,
+  steps: [],
+}
+const step = {
+  kind: 'swap',
+  provider: 'local',
+  input: 10000n,
+  output: 10000n,
+  from: token,
+  to: fee,
+  quote: { recipient: 'own' },
+}
+const trade = { ...route, steps: [step], dest: fee }
+const entry = {
+  goal: { pay: true, address: 'test' },
+  baseUsd: 100,
+  history: [],
+}
+const payload = { blockchainSpecific: {}, toAddress: 'router' }
+const local = vi.fn()
+beforeEach(() => {
+  vi.stubGlobal('chrome', { storage: { local: { get: local } } })
+  local.mockResolvedValue({})
+  prices.mockResolvedValue({ bnb: 1 })
+  tokenPrices.mockResolvedValue({ '0xab': 1 })
+  cache.mockResolvedValue(null)
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+})
+it('defaults to $100 inclusive, permits opt-in above the threshold and blocks missing prices', async () => {
+  expect(await readPreferences()).toEqual(prefs)
+  expect(eligible(route, prefs)).toBe(true)
+  expect(defaultChecked(route, prefs)).toBe(true)
+  const higher = { ...route, amount: 10001n }
+  expect(eligible(higher, prefs)).toBe(true)
+  expect(defaultChecked(higher, prefs)).toBe(false)
+  expect(eligible(route, { ...prefs, enabled: false })).toBe(false)
+  expect(eligible({ ...route, fee: { ...fee, price: 0 } }, prefs)).toBe(false)
+  local.mockResolvedValue({ magicLimit: 20, magicRemember: false })
+  expect(defaultChecked(route, await readPreferences())).toBe(false)
+  expect(eligible(route, await readPreferences())).toBe(true)
+  expect((await readPreferences()).remember).toBe(false)
+})
+it('checks fresh BSC contract price, gas and settings again before signing', async () => {
+  const grant = authorize('test', entry.goal, route, prefs)
+  const check = fee => checkBudget(grant, entry, route, payload, fee)
+  expect(await check(400n)).toBe(true)
+  expect(await check(401n)).toBe(false)
+  expect(await check(undefined)).toBe(false)
+  tokenPrices.mockResolvedValueOnce({ '0xab': 1.01 })
+  expect(await check(1n)).toBe(true)
+  tokenPrices.mockResolvedValueOnce({})
+  expect(await check(1n)).toBe(false)
+  local.mockResolvedValueOnce({ magicAuto: false })
+  expect(await check(1n)).toBe(false)
+  grant.controller.abort()
+  expect(await check(1n)).toBe(false)
+})
+it('binds the selected route and source amounts without counting turnover', async () => {
+  const grant = authorize('test', entry.goal, trade, prefs)
+  expect(eligible(trade, prefs)).toBe(true)
+  expect(matchesRoute(grant, structuredClone(entry), trade)).toBe(false)
+  for (const change of [
+    { provider: 'other' },
+    { input: 10001n },
+    { quote: { recipient: 'other' } },
+  ])
+    expect(
+      matchesRoute(grant, entry, { ...trade, steps: [{ ...step, ...change }] })
+    ).toBe(false)
+  const check = (amount, spender = 'router') =>
+    checkBudget(
+      grant,
+      entry,
+      trade,
+      { ...payload, erc20ApprovePayload: { spender, amount } },
+      5n
+    )
+  expect(await check('10000')).toBe(true)
+  expect(await check('10001')).toBe(false)
+  expect(await check('10000', 'other')).toBe(false)
+  const send = cost =>
+    checkBudget(
+      grant,
+      { ...entry, history: [{ cost }] },
+      { ...trade, steps: [] },
+      payload,
+      10n
+    )
+  expect(await send(2)).toBe(true)
+  expect(await send(4)).toBe(false)
+  expect(await send(null)).toBe(false)
+})
+function mount(
+  auto = true,
+  refresh = vi.fn(async () => ({ keysign: { new: true } }))
+) {
+  const controller = new AbortController()
+  const value = auto
+    ? {
+        signal: controller.signal,
+        cancel: () => controller.abort(),
+        remember: true,
+      }
+    : undefined
+  const client = new QueryClient()
+  function view(ready) {
+    return (
+      <QueryClientProvider client={client}>
+        <AutoStart.Provider value={value}>
+          <FastVaultStartKeysignPrompt
+            keysignPayload={ready ? { keysign: {} } : undefined}
+            onBeforeStart={refresh}
+          />
+        </AutoStart.Provider>
+      </QueryClientProvider>
+    )
+  }
+  const { rerender } = render(view(false))
+  expect(cache).not.toHaveBeenCalled()
+  rerender(view(true))
+  return { controller, refresh, renderAgain: () => rerender(view(true)) }
+}
+it('does not initiate Fast Sign outside an authorized review', async () => {
+  cache.mockResolvedValue('fixture')
+  mount(false)
+  expect(cache).not.toHaveBeenCalled()
+  cache.mockResolvedValue(null)
+  fireEvent.click(screen.getByText('fast_sign'))
+  expect((await screen.findByRole('checkbox')).checked).toBe(false)
+})
+it('defaults to remember, cancel disarms the route', async () => {
+  const { controller, renderAgain } = mount()
+  await waitFor(() => expect(screen.getByRole('checkbox').checked).toBe(true))
+  fireEvent.click(screen.getByText('cancel'))
+  renderAgain()
+  expect(controller.signal.aborted).toBe(true)
+  expect(screen.queryByRole('checkbox')).toBeNull()
+  expect(navigate).not.toHaveBeenCalled()
+})
+it('cached credential triggers a single refresh and uses only the rebuilt payload', async () => {
+  cache.mockResolvedValue('fixture')
+  const { refresh, renderAgain } = mount()
+  await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1))
+  renderAgain()
+  expect(refresh).toHaveBeenCalledTimes(1)
+  expect(navigate.mock.calls[0][0].state.keysignPayload.keysign.new).toBe(true)
+})
+it('revocation during refresh prevents navigation', async () => {
+  cache.mockResolvedValue('fixture')
+  const { controller } = mount(true, async () => {
+    controller.abort()
+    return { keysign: {} }
+  })
+  await waitFor(() => expect(controller.signal.aborted).toBe(true))
+  expect(navigate).not.toHaveBeenCalled()
+})

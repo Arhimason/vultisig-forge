@@ -1,3 +1,231 @@
+diff --git a/clients/extension/src/background/index.ts b/clients/extension/src/background/index.ts
+index 7317821..c3eafb9 100644
+--- a/clients/extension/src/background/index.ts
++++ b/clients/extension/src/background/index.ts
+@@ -1,6 +1,7 @@
+ // Must be first: Chrome requires push / notificationclick / pushsubscriptionchange
+ // listeners during initial synchronous service worker evaluation.
+ import '../notifications/pushServiceWorkerBindings'
++import './magicPanel'
+ 
+ import { initPushExtensionRuntime } from '../notifications/handlePushEvents'
+ import { initExtensionBackground } from './common'
+diff --git a/clients/extension/src/background/magicPanel.ts b/clients/extension/src/background/magicPanel.ts
+new file mode 100644
+index 0000000..8d68d01
+--- /dev/null
++++ b/clients/extension/src/background/magicPanel.ts
+@@ -0,0 +1,73 @@
++import type { Pending } from '@core/ui/vault/swap/magic/session'
++
++// A primitive message cannot be relayed by the inpage provider's object bridge.
++// Keep the gesture synchronous. The panel may finish mounting after open().
++chrome.runtime.onMessage.addListener((message, sender, respond) => {
++  const tab = sender.tab
++  if (
++    typeof message !== 'string' ||
++    !/^forge\.magic\.open:[a-f0-9-]{36}$/.test(message) ||
++    sender.id !== chrome.runtime.id ||
++    sender.frameId !== 0 ||
++    !sender.url?.startsWith('https://') ||
++    !tab?.id ||
++    !tab.active
++  )
++    return
++  if (!chrome.sidePanel?.open) {
++    respond(false)
++    return
++  }
++  const request = {
++    tab: tab.id,
++    documentKey: message.split(':')[1],
++    time: Date.now(),
++  }
++  void chrome.sidePanel
++    .open({ windowId: tab.windowId })
++    .then(() =>
++      chrome.storage.session.set({ ['forge.panel.' + tab.windowId]: request })
++    )
++    .then(
++      () => respond(true),
++      () => respond(false)
++    )
++  return true
++})
++
++function isTask(value: unknown): value is Pending {
++  return (
++    !!value &&
++    typeof value === 'object' &&
++    'goal' in value &&
++    !!value.goal &&
++    'phase' in value
++  )
++}
++
++// The only data returned to the originating content script is the phase
++// and its opaque ticket. Never expose vault details or transaction hashes.
++chrome.storage.session.onChanged.addListener(changes => {
++  for (const [key, change] of Object.entries(changes)) {
++    if (!key.startsWith('forge.magic.')) continue
++    const next = isTask(change.newValue) ? change.newValue : undefined
++    const previous = isTask(change.oldValue) ? change.oldValue : undefined
++    const source = (next ?? previous)?.goal.source
++    if (!source?.ticket) continue
++    const phase =
++      next?.phase === 'waiting'
++        ? next.leg?.credit
++          ? 'swap'
++          : 'confirming'
++        : next?.phase === 'signing' || next?.phase === 'review'
++          ? 'approve'
++          : next?.phase === 'done'
++            ? 'done'
++            : next?.phase === 'failed'
++              ? 'failed'
++              : 'ready'
++    void chrome.tabs
++      .sendMessage(source.tab, { ticket: source.ticket, phase }, { frameId: 0 })
++      .catch(() => undefined)
++  }
++})
+diff --git a/clients/extension/src/components/side-panel/ManageMagic.tsx b/clients/extension/src/components/side-panel/ManageMagic.tsx
+new file mode 100644
+index 0000000..483440a
+--- /dev/null
++++ b/clients/extension/src/components/side-panel/ManageMagic.tsx
+@@ -0,0 +1,39 @@
++import { quickSettingsIconWidth } from '@core/ui/settings/constants'
++import { SettingsItem } from '@core/ui/settings/SettingsItem'
++import { WandSparklesIcon } from '@lib/ui/icons/WandSparklesIcon'
++import { Switch } from '@lib/ui/inputs/switch'
++import { useEffect, useState } from 'react'
++import { useTranslation } from 'react-i18next'
++
++export function ManageMagic() {
++  const { i18n } = useTranslation()
++  const ru = i18n.language.startsWith('ru')
++  const [enabled, setEnabled] = useState(true)
++  useEffect(() => {
++    function update(changes: Record<string, chrome.storage.StorageChange>) {
++      if (changes.magicOnPages)
++        setEnabled(changes.magicOnPages.newValue !== false)
++    }
++    chrome.storage.local.onChanged.addListener(update)
++    void chrome.storage.local
++      .get('magicOnPages')
++      .then(s => setEnabled(s.magicOnPages !== false))
++    return () => chrome.storage.local.onChanged.removeListener(update)
++  }, [])
++  if (!chrome.sidePanel?.open) return null
++  return (
++    <SettingsItem
++      data-testid="magic-on-pages"
++      icon={<WandSparklesIcon />}
++      iconWidth={quickSettingsIconWidth}
++      title={ru ? 'Magic на страницах оплаты' : 'Magic on payment pages'}
++      description={
++        ru
++          ? 'Показывать кнопку для открытия боковой панели'
++          : 'Show a button to open the side panel'
++      }
++      control={<Switch checked={enabled} size="large" />}
++      onClick={() => void chrome.storage.local.set({ magicOnPages: !enabled })}
++    />
++  )
++}
+diff --git a/clients/extension/src/components/side-panel/SidePanelPopupHost.tsx b/clients/extension/src/components/side-panel/SidePanelPopupHost.tsx
+index 243023f..d4bdc24 100644
+--- a/clients/extension/src/components/side-panel/SidePanelPopupHost.tsx
++++ b/clients/extension/src/components/side-panel/SidePanelPopupHost.tsx
+@@ -11,6 +11,8 @@ import { useEffect, useRef, useState } from 'react'
+ import { createPortal } from 'react-dom'
+ import styled from 'styled-components'
+ 
++import { useMagicPanel } from './useMagicPanel'
++
+ const Frame = styled.iframe`
+   position: fixed;
+   inset: 0;
+@@ -40,6 +42,7 @@ const getSidePanelWindowId = async () => {
+  * none at all outside the side panel. Mount it only outside the action popup.
+  */
+ export const SidePanelPopupHost = () => {
++  useMagicPanel(getSidePanelWindowId)
+   const [url, setUrl] = useState<string | null>(null)
+   const portRef = useRef<chrome.runtime.Port | null>(null)
+   const frameRef = useRef<HTMLIFrameElement>(null)
+diff --git a/clients/extension/src/components/side-panel/useMagicPanel.ts b/clients/extension/src/components/side-panel/useMagicPanel.ts
+new file mode 100644
+index 0000000..7d80379
+--- /dev/null
++++ b/clients/extension/src/components/side-panel/useMagicPanel.ts
+@@ -0,0 +1,65 @@
++import { useCoreNavigate } from '@core/ui/navigation/hooks/useCoreNavigate'
++import { useCurrentVaultId } from '@core/ui/storage/currentVaultId'
++import { useNavigation } from '@lib/ui/navigation/state'
++import { useEffect, useEffectEvent } from 'react'
++
++type Request = { tab: number; documentKey: string; time: number }
++
++export function useMagicPanel(getWindowId: () => Promise<number | undefined>) {
++  const vault = useCurrentVaultId()
++  const navigate = useCoreNavigate()
++  const [{ history }] = useNavigation()
++  const show = useEffectEvent((request: Request, pending: boolean) => {
++    const current = history[history.length - 1]
++    if (
++      !vault ||
++      current.id === 'keysign' ||
++      (pending && current.id === 'swap')
++    )
++      return
++    navigate({
++      id: 'swap',
++      state: {
++        magic: true,
++        magicSource: { tab: request.tab, documentKey: request.documentKey },
++      },
++    })
++  })
++  useEffect(() => {
++    if (!vault || !chrome.sidePanel) return
++    let disposed = false
++    let key = ''
++    let last = 0
++    async function consume() {
++      const pendingKey = 'forge.magic.' + vault
++      const [data, task] = await Promise.all([
++        chrome.storage.session.get<Record<string, Request>>(key),
++        chrome.storage.session.get(pendingKey),
++      ])
++      const request = data[key]
++      if (disposed || !request || request.time <= last) return
++      last = request.time
++      await chrome.storage.session.remove(key)
++      if (Date.now() - last > 30000) return
++      const [active] = await chrome.tabs.query({
++        active: true,
++        currentWindow: true,
++      })
++      if (!disposed && active?.id === request.tab)
++        show(request, !!task[pendingKey])
++    }
++    function onChange(changes: Record<string, chrome.storage.StorageChange>) {
++      if (changes[key]?.newValue) void consume()
++    }
++    void getWindowId().then(id => {
++      if (disposed || id === undefined) return
++      key = 'forge.panel.' + id
++      chrome.storage.session.onChanged.addListener(onChange)
++      return consume()
++    })
++    return () => {
++      disposed = true
++      chrome.storage.session.onChanged.removeListener(onChange)
++    }
++  }, [vault, getWindowId])
++}
 diff --git a/clients/extension/src/content/index.ts b/clients/extension/src/content/index.ts
 index e54c528..d77aa7f 100644
 --- a/clients/extension/src/content/index.ts
@@ -21,17 +249,29 @@ index e54c528..d77aa7f 100644
  }
 diff --git a/clients/extension/src/content/invoice.ts b/clients/extension/src/content/invoice.ts
 new file mode 100644
-index 0000000..1e482a6
+index 0000000..8fe9de2
 --- /dev/null
 +++ b/clients/extension/src/content/invoice.ts
-@@ -0,0 +1,109 @@
-+// No page listeners, clipboard or background polling. Only Magic can request
-+// a snapshot, via an extension message targeted at the top frame.
+@@ -0,0 +1,124 @@
++import { magicButton } from './magicButton'
++
 +export function listenForInvoice() {
 +  if (window !== top || location.protocol !== 'https:') return
 +  let url = location.href
 +  let documentKey = crypto.randomUUID()
++  function read(elements: Element[], links: Element[]) {
++    if (url !== location.href) {
++      url = location.href
++      documentKey = crypto.randomUUID()
++    }
++    return snapshot(documentKey, elements, links)
++  }
++  const badge = magicButton(read)
 +  chrome.runtime.onMessage.addListener((message, sender, respond) => {
++    if (sender.id === chrome.runtime.id && !sender.tab && message?.ticket) {
++      badge.update(message.ticket, message.phase)
++      return
++    }
 +    if (
 +      message !== 'forge.magic.invoice' ||
 +      sender.id !== chrome.runtime.id ||
@@ -40,15 +280,16 @@ index 0000000..1e482a6
 +      !document.body
 +    )
 +      return
-+    if (url !== location.href) {
-+      url = location.href
-+      documentKey = crypto.randomUUID()
-+    }
-+    respond(snapshot(documentKey))
++    const page = read([], [])
++    respond(page && { ...page, ticket: badge.ticket() })
 +  })
 +}
 +
-+function snapshot(documentKey: string) {
++function snapshot(
++  documentKey: string,
++  elements: Element[],
++  linkElements: Element[]
++) {
 +  const groups = new Map<Element, number>()
 +  const rows: { text: string; x: number; y: number; group?: number }[] = []
 +  const links = new Set<string>()
@@ -112,6 +353,7 @@ index 0000000..1e482a6
 +      /^(bitcoin|ethereum|solana):/i.test(el.protocol)
 +    ) {
 +      if (el.href.length > 1024) return
++      linkElements.push(el)
 +      links.add(el.href)
 +      if (links.size > 1) return
 +    }
@@ -125,6 +367,7 @@ index 0000000..1e482a6
 +      'section,article,dialog,fieldset,[role="dialog"],[role="region"],.card,.invoice,.payment'
 +    )
 +    if (container && !groups.has(container)) groups.set(container, groups.size)
++    elements.push(el)
 +    rows.push({
 +      text,
 +      x,
@@ -134,11 +377,365 @@ index 0000000..1e482a6
 +  }
 +  return { documentKey, rows, links: [...links], media }
 +}
+diff --git a/clients/extension/src/content/magicButton.css b/clients/extension/src/content/magicButton.css
+new file mode 100644
+index 0000000..85ec74c
+--- /dev/null
++++ b/clients/extension/src/content/magicButton.css
+@@ -0,0 +1,93 @@
++:host {
++  all: initial !important;
++  display: block !important;
++  width: min(100%, 360px) !important;
++  margin: 14px auto !important;
++  grid-column: 1/-1 !important;
++}
++button {
++  display: flex;
++  align-items: center;
++  justify-content: center;
++  gap: 10px;
++  box-sizing: border-box;
++  width: 100%;
++  min-height: 54px;
++  padding: 12px 16px;
++  border: 1px solid #ffffff30;
++  border-radius: 16px;
++  background: linear-gradient(115deg, #6930d7, #8644e8);
++  box-shadow:
++    0 4px 13px #5922bb38,
++    inset 0 1px #ffffff26;
++  color: white;
++  font:
++    650 16px/1.35 system-ui,
++    sans-serif;
++  cursor: pointer;
++  transition:
++    filter 0.18s,
++    transform 0.18s;
++}
++button::before {
++  content: '✦';
++  font: 26px/1 system-ui;
++}
++button::after {
++  content: '↗';
++  font: 18px/1 system-ui;
++  opacity: 0.85;
++}
++button:hover:enabled {
++  filter: brightness(1.1);
++}
++button:active:enabled {
++  transform: scale(0.985);
++}
++button:focus-visible {
++  outline: 3px solid #a885ff;
++  outline-offset: 3px;
++}
++button:disabled {
++  cursor: default;
++}
++button[data-phase='done'] {
++  background: #107859;
++}
++button[data-phase='done']::before {
++  content: '✓';
++}
++button[data-phase='done']::after {
++  display: none;
++}
++button[data-phase='failed'] {
++  background: #ab364e;
++}
++button[data-phase='confirming'] {
++  background: #2359c7;
++}
++button:is(
++    [data-phase='opening'],
++    [data-phase='swap'],
++    [data-phase='confirming']
++  )::before {
++  content: '';
++  border: 2px solid #ffffff55;
++  border-top-color: white;
++  border-radius: 50%;
++  width: 16px;
++  height: 16px;
++  animation: orbit 1.4s linear infinite;
++}
++@keyframes orbit {
++  to {
++    transform: rotate(360deg);
++  }
++}
++@media (prefers-reduced-motion: reduce) {
++  button,
++  button::before {
++    transition: none !important;
++    animation: none !important;
++  }
++}
+diff --git a/clients/extension/src/content/magicButton.ts b/clients/extension/src/content/magicButton.ts
+new file mode 100644
+index 0000000..b63c5b2
+--- /dev/null
++++ b/clients/extension/src/content/magicButton.ts
+@@ -0,0 +1,204 @@
++import {
++  addressPattern,
++  invoiceText,
++  Snapshot,
++} from '@core/ui/vault/swap/magic/invoiceText'
++
++import styles from './magicButton.css?inline'
++
++const en = {
++  ready: 'Pay with Magic',
++  approve: 'Confirm in Magic',
++  swap: 'Swapping…',
++  confirming: 'Confirming…',
++  done: 'Transfer confirmed',
++  failed: 'Transfer failed',
++  opening: 'Opening Magic…',
++  error: 'Open Magic in Vultisig',
++}
++const ru: typeof en = {
++  ready: 'Оплатить через Magic',
++  approve: 'Подтвердите в Magic',
++  swap: 'Обмен…',
++  confirming: 'Ждём подтверждения…',
++  done: 'Перевод подтверждён',
++  failed: 'Ошибка перевода',
++  opening: 'Открываем Magic…',
++  error: 'Откройте Magic в Vultisig',
++}
++type Phase = keyof typeof en
++
++const intent =
++  /\b(?:pay|payment|invoice|send|deposit|checkout|top[ -]?up)\b|оплат|сч[её]т|отправ|пополн/i
++const uri = /\b(?:bitcoin|ethereum|solana):[^\s]+/i
++const tickers = /USDT|USDC|ETH|BTC|SOL|BNB|DAI|TRX|LTC|TON|XRP|DOGE|AVAX|POL/i
++const amount = new RegExp(
++  String.raw`\b\d+(?:[.,]\d+)?\s*(?:${tickers.source})\b|\b(?:${tickers.source})\s*:?\s*\d`,
++  'i'
++)
++
++// A local suggestion, independent of the vault. Only Magic can validate the
++// chain, contract and recipient or read the pixels of a QR after a click.
++function suggestion(page: Snapshot, elements: Element[], link?: Element) {
++  const card = invoiceText(page)
++  if (!card) return
++  const { visible, anchors } = card
++  const request = page.links[0] ?? visible.match(uri)?.[0]
++  const addresses = visible.match(addressPattern) ?? []
++  if (new Set(addresses).size > 1) return
++  const row = anchors[0] ?? card.rows.find(r => uri.test(r.text))
++  const anchor = link ?? (row && elements[page.rows.indexOf(row)])
++  if (!anchor) return
++  if (
++    !request &&
++    !(intent.test(visible) && amount.test(visible) && addresses.length)
++  )
++    return
++  return {
++    anchor,
++    identity: [
++      location.href,
++      request,
++      addresses[0],
++      visible.match(amount)?.[0],
++      visible
++        .match(
++          /\b(?:bep-?20|trc-?20|erc-?20|bsc|polygon|ethereum|tron|base|arbitrum|solana|bitcoin|optimism)\b/gi
++        )
++        ?.join(','),
++    ].join('|'),
++  }
++}
++
++export function magicButton(
++  read: (elements: Element[], links: Element[]) => Snapshot | undefined
++) {
++  const labels = chrome.i18n.getUILanguage().startsWith('ru') ? ru : en
++  const host = document.createElement('span')
++  host.dataset.vultisigMagic = ''
++  const root = host.attachShadow({ mode: 'closed' })
++  const button = document.createElement('button')
++  button.type = 'button'
++  const sheet = new CSSStyleSheet()
++  sheet.replaceSync(styles)
++  root.adoptedStyleSheets = [sheet]
++  root.append(button)
++  const setPhase = (phase: Phase) => {
++    button.dataset.phase = phase
++    button.textContent = labels[phase]
++    button.disabled = phase === 'opening' || phase === 'done'
++  }
++  let identity = ''
++  let ticket: string | undefined
++  let enabled = false
++  let timer: number | undefined
++  function remove() {
++    host.remove()
++    identity = ''
++    ticket = undefined
++  }
++  function refresh() {
++    if (!enabled || document.visibilityState !== 'visible' || !document.body)
++      return
++    if (!chrome.runtime.id) return stop()
++    const text = document.body.textContent ?? ''
++    if (
++      !tickers.test(text) &&
++      !document.querySelector('input[readonly]') &&
++      !uri.test(text) &&
++      !document.querySelector(
++        'a[href^="ethereum:" i],a[href^="bitcoin:" i],a[href^="solana:" i]'
++      )
++    )
++      return remove()
++    const elements: Element[] = [],
++      links: Element[] = []
++    const page = read(elements, links)
++    const found = page && suggestion(page, elements, links[0])
++    if (!found) return remove()
++    if (found.identity !== identity) {
++      identity = found.identity
++      ticket = crypto.randomUUID()
++      setPhase('ready')
++    }
++    const target =
++      found.anchor.closest('p,pre,li,dd,label,a,button') ?? found.anchor
++    if (
++      target === document.body ||
++      target.matches('section,article,form,main')
++    ) {
++      if (host.parentElement !== target) target.append(host)
++    } else if (target.nextElementSibling !== host) target.after(host)
++    return page.documentKey
++  }
++  button.addEventListener('click', event => {
++    event.stopPropagation()
++    if (!event.isTrusted || button.disabled) return
++    const previous = ticket
++    const documentKey = refresh()
++    if (!documentKey || ticket !== previous) return
++    const phase = button.dataset.phase
++    if (phase === 'ready' || phase === 'error') setPhase('opening')
++    void chrome.runtime
++      .sendMessage('forge.magic.open:' + documentKey)
++      .then(ok => {
++        if (ticket === previous && button.dataset.phase === 'opening')
++          setPhase(ok ? 'ready' : 'error')
++      })
++      .catch(() => setPhase('error'))
++  })
++  function schedule() {
++    if (timer !== undefined || document.visibilityState !== 'visible') return
++    timer = window.setTimeout(() => {
++      timer = undefined
++      refresh()
++    }, 450)
++  }
++  const observer = new MutationObserver(schedule)
++  function stop() {
++    enabled = false
++    observer.disconnect()
++    window.clearTimeout(timer)
++    timer = undefined
++    document.removeEventListener('visibilitychange', schedule)
++    window.removeEventListener('scroll', schedule, true)
++    window.removeEventListener('resize', schedule)
++    remove()
++  }
++  function toggle(value: unknown) {
++    if (value === false) return stop()
++    if (enabled) return
++    enabled = true
++    observer.observe(document, {
++      childList: true,
++      subtree: true,
++      characterData: true,
++      attributes: true,
++      attributeFilter: [
++        'hidden',
++        'aria-hidden',
++        'href',
++        'value',
++        'class',
++        'style',
++      ],
++    })
++    document.addEventListener('visibilitychange', schedule)
++    window.addEventListener('scroll', schedule, true)
++    window.addEventListener('resize', schedule)
++    schedule()
++  }
++  chrome.storage.local.onChanged.addListener(changes => {
++    if (changes.magicOnPages) toggle(changes.magicOnPages.newValue)
++  })
++  void chrome.storage.local
++    .get('magicOnPages')
++    .then(s => toggle(s.magicOnPages))
++  return {
++    ticket: () => ticket,
++    update: (id: string, phase: Phase) => {
++      if (ticket && id === ticket && Object.keys(labels).includes(phase))
++        setPhase(phase)
++    },
++  }
++}
+diff --git a/clients/extension/src/navigation/views/ExtensionSettingsView.tsx b/clients/extension/src/navigation/views/ExtensionSettingsView.tsx
+index 9554a79..d8513a3 100644
+--- a/clients/extension/src/navigation/views/ExtensionSettingsView.tsx
++++ b/clients/extension/src/navigation/views/ExtensionSettingsView.tsx
+@@ -4,6 +4,7 @@ import { Prioritize } from '@clients/extension/src/components/prioritize'
+ import { StationMigrationSettingsEntry } from '@clients/extension/src/components/settings/StationMigrationSettingsEntry'
+ import { SettingsPage } from '@core/ui/settings'
+ 
++import { ManageMagic } from '../../components/side-panel/ManageMagic'
+ import { ManageSidePanel } from '../../components/side-panel/ManageSidePanel'
+ 
+ /** The shared settings page with the extension-only entries slotted in. */
+@@ -13,6 +14,11 @@ export const ExtensionSettingsView = () => (
+     prioritize={<Prioritize />}
+     stationMigration={<StationMigrationSettingsEntry />}
+     expandView={<ExpandView />}
+-    sidePanel={<ManageSidePanel />}
++    sidePanel={
++      <>
++        <ManageSidePanel />
++        <ManageMagic />
++      </>
++    }
+   />
+ )
+diff --git a/core/ui/navigation/CoreView.ts b/core/ui/navigation/CoreView.ts
+index cb07912..ff7c36d 100644
+--- a/core/ui/navigation/CoreView.ts
++++ b/core/ui/navigation/CoreView.ts
+@@ -128,6 +128,7 @@ export type CoreView =
+       id: 'swap'
+       state: {
+         magic?: boolean
++        magicSource?: { tab: number; documentKey: string }
+         fromCoin?: CoinKey
+         toCoin?: CoinKey
+         fromAmount?: bigint
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index e9c5df7..ea03a91 100644
+index e9c5df7..228a08a 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
-@@ -34,6 +34,7 @@ import { Asset, display, key, parseAmount, usd } from './plan'
+@@ -17,6 +17,7 @@ import styled, { keyframes } from 'styled-components'
+ import { useCoinPricesQuery } from '../../../chain/coin/price/queries/useCoinPricesQuery'
+ import { useAssertWalletCore } from '../../../chain/providers/WalletCoreProvider'
+ import { getSendFeeEstimateWithTronMemo } from '../../../mpc/keysign/fee/tronMemoFee'
++import { useCoreViewState } from '../../../navigation/hooks/useCoreViewState'
+ import { SendCoinInput } from '../../send/components/SendCoinInput'
+ import { SendInputContainer } from '../../send/components/SendInputContainer'
+ import {
+@@ -34,6 +35,7 @@ import { Asset, display, key, parseAmount, usd } from './plan'
  import { deadline, readBalance, search } from './portfolio'
  import { label, Receipt } from './Receipt'
  import { Review, ReviewInput } from './Review'
@@ -146,14 +743,22 @@ index e9c5df7..ea03a91 100644
  import { changePending, Goal, Leg, Pending, readPending } from './session'
  import { track } from './track'
  
-@@ -105,8 +106,50 @@ export function Magic() {
+@@ -41,6 +43,7 @@ type Result = Awaited<ReturnType<typeof search>>
+ 
+ export function Magic() {
+   const c = useMagicCopy()
++  const [{ magicSource }] = useCoreViewState<'swap'>()
+   const { t } = useTranslation()
+   const vault = useCurrentVault()
+   const walletCore = useAssertWalletCore()
+@@ -105,8 +108,50 @@ export function Magic() {
      }
    }, [scope, c.error])
  
 +  const touched = useRef(false)
 +  const auto = useRef(false)
 +  const scan = useEffectEvent(async (signal: AbortSignal) => {
-+    const invoice = await deadline(scanInvoice(coins), 4500)
++    const invoice = await deadline(scanInvoice(coins, magicSource), 4500)
 +    if (!invoice || signal.aborted || touched.current) return
 +    const coin = coins.find(a => key(a) === invoice.asset)
 +    if (
@@ -198,7 +803,7 @@ index e9c5df7..ea03a91 100644
      setResult(undefined)
      setError('')
      select(0)
-@@ -127,6 +170,7 @@ export function Magic() {
+@@ -127,6 +172,7 @@ export function Magic() {
      setError(c.session)
    }
    async function clear() {
@@ -206,7 +811,7 @@ index e9c5df7..ea03a91 100644
      await save(pending)
      if (pending?.phase === 'done') edit({ value: '', address: '' })
    }
-@@ -207,12 +251,23 @@ export function Magic() {
+@@ -207,12 +253,23 @@ export function Magic() {
      }
    }
  
@@ -230,7 +835,7 @@ index e9c5df7..ea03a91 100644
      const step = value.plans[index].steps[0]
      const { dest, fee, sendGas, assets } = value
      const history = prev?.history ?? []
-@@ -363,6 +418,7 @@ export function Magic() {
+@@ -363,6 +420,7 @@ export function Magic() {
        <Review
          {...review}
          scope={scope}
@@ -238,7 +843,7 @@ index e9c5df7..ea03a91 100644
          update={update}
          fail={fail}
          close={() => {
-@@ -376,7 +432,12 @@ export function Magic() {
+@@ -376,7 +434,12 @@ export function Magic() {
      <PageContent scrollable data-testid="magic">
        <Body>
          {loaded && !pending && (
@@ -252,7 +857,7 @@ index e9c5df7..ea03a91 100644
              <div className="mode">
                {[true, false].map(pay => (
                  <button
-@@ -494,7 +555,15 @@ export function Magic() {
+@@ -494,7 +557,15 @@ export function Magic() {
              </details>
            </fieldset>
          )}
@@ -350,24 +955,18 @@ index ebf4a71..265f452 100644
    deep: 'Расширенный',
 diff --git a/core/ui/vault/swap/magic/invoice.ts b/core/ui/vault/swap/magic/invoice.ts
 new file mode 100644
-index 0000000..7075b24
+index 0000000..6e8472f
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/invoice.ts
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,297 @@
 +import { Chain, EvmChain } from '@vultisig/core-chain/Chain'
 +import { getEvmNumericChainId } from '@vultisig/core-chain/chains/evm/chainInfo'
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +import { chainFeeCoin } from '@vultisig/core-chain/coin/chainFeeCoin'
 +import { knownTokens } from '@vultisig/core-chain/coin/knownTokens'
 +
++import { addressPattern, invoiceText, Snapshot } from './invoiceText'
 +import { display, key, parseAmount } from './plan'
-+
-+export type Snapshot = {
-+  documentKey: string
-+  rows: { text: string; x: number; y: number; group?: number }[]
-+  links: string[]
-+  media: boolean
-+}
 +
 +type Request = {
 +  chain: Chain
@@ -411,8 +1010,6 @@ index 0000000..7075b24
 +  'USDE',
 +  ...Object.values(chainFeeCoin).map(a => a.ticker.toUpperCase()),
 +])
-+const addressPattern =
-+  /(?<![\w-])(?:0x[a-fA-F0-9]{40}|(?:bc1|ltc1)[a-zA-Z0-9]{22,87}|[EU]Q[\w-]{46}|[a-z]{2,12}1[a-z0-9]{32,64}|[1-9A-HJ-NP-Za-km-z]{26,55})(?![\w-])/g
 +const sameId = (a = '', b = '') =>
 +  a.startsWith('0x') ? a.toLowerCase() === b.toLowerCase() : a === b
 +
@@ -485,43 +1082,9 @@ index 0000000..7075b24
 +    else if (code.match(addressPattern)?.[0] === code) addresses.push(code)
 +    else return
 +  }
-+  // Exclude presets and old receipts only when all visible destinations
-+  // belong to one payment block. Never pick one of two different addresses.
-+  const anchors = page.rows.filter(row => row.text.match(addressPattern))
-+  const group = anchors[0]?.group
-+  const card =
-+    group !== undefined && anchors.every(row => row.group === group)
-+      ? page.rows.filter(row => row.group === group)
-+      : []
-+  const rows = card.some(row =>
-+    /\b(send|pay|invoice|payment|amount)\b|оплат|отправ|сумм/i.test(row.text)
-+  )
-+    ? card
-+    : page.rows
-+  const join = (items: Snapshot['rows']) =>
-+    items
-+      .map(row => row.text)
-+      .join(' ')
-+      .replace(/\s+/g, ' ')
-+  // A merchant asking for the transaction ID after a delay is not
-+  // requesting a reference to be included in the transfer.
-+  const instructions = join(page.rows).replace(
-+    /\btransaction reference,?\s+(?:if|when)\s+(?:the )?(?:confirmation|payment) is delayed\b/gi,
-+    ' '
-+  )
-+  if (
-+    /[\u200b-\u200f\u202a-\u202e\u2066-\u2069]|\bmemo\b|\btag\b|destination[-_ ]?tag|\breference\b|payment[-_ ]?id|мемо|(?:^|\s)т[еэ]г(?![а-я])|комментарий|идентификатор платежа|testnet|devnet/i.test(
-+      instructions
-+    )
-+  )
-+    return
-+  const visible = join(rows)
-+  if (
-+    /expired|cancelled|canceled|\bpaid\b|payment (?:complete|received)|ист[её]к|отмен[её]н|оплачен|(?<![\d:])(?:00:)?00:00(?![\d:])/i.test(
-+      visible
-+    )
-+  )
-+    return
++  const card = invoiceText(page)
++  if (!card) return
++  const { visible, rows } = card
 +  const text = visible.replace(
 +    /\b(?:ethereum|solana|bitcoin):[^\s]+/gi,
 +    uri => {
@@ -693,15 +1256,74 @@ index 0000000..7075b24
 +    return undefined
 +  }
 +}
+diff --git a/core/ui/vault/swap/magic/invoiceText.ts b/core/ui/vault/swap/magic/invoiceText.ts
+new file mode 100644
+index 0000000..7490c3f
+--- /dev/null
++++ b/core/ui/vault/swap/magic/invoiceText.ts
+@@ -0,0 +1,52 @@
++// Shared visible-text checks. The content script must not import wallet or SDK code.
++export type Snapshot = {
++  documentKey: string
++  rows: { text: string; x: number; y: number; group?: number }[]
++  links: string[]
++  media: boolean
++  ticket?: string
++}
++
++export const addressPattern =
++  /(?<![\w-])(?:0x[a-fA-F0-9]{40}|(?:bc1|ltc1)[a-zA-Z0-9]{22,87}|[EU]Q[\w-]{46}|[a-z]{2,12}1[a-z0-9]{32,64}|[1-9A-HJ-NP-Za-km-z]{26,55})(?![\w-])/g
++
++export function invoiceText(page: Snapshot) {
++  // Exclude presets and old receipts only when all visible destinations
++  // belong to one payment block. Never pick one of two different addresses.
++  const anchors = page.rows.filter(row => row.text.match(addressPattern))
++  const group = anchors[0]?.group
++  const card =
++    group !== undefined && anchors.every(row => row.group === group)
++      ? page.rows.filter(row => row.group === group)
++      : []
++  const rows = card.some(row =>
++    /\b(send|pay|invoice|payment|amount)\b|оплат|отправ|сумм/i.test(row.text)
++  )
++    ? card
++    : page.rows
++  const join = (items: Snapshot['rows']) =>
++    items
++      .map(row => row.text)
++      .join(' ')
++      .replace(/\s+/g, ' ')
++  // A merchant asking for the transaction ID after a delay is not
++  // requesting a reference to be included in the transfer.
++  const instructions = join(page.rows).replace(
++    /\btransaction reference,?\s+(?:if|when)\s+(?:the )?(?:confirmation|payment) is delayed\b/gi,
++    ' '
++  )
++  if (
++    /[\u200b-\u200f\u202a-\u202e\u2066-\u2069]|\bmemo\b|\btag\b|destination[-_ ]?tag|\breference\b|payment[-_ ]?id|мемо|(?:^|\s)т[еэ]г(?![а-я])|комментарий|идентификатор платежа|testnet|devnet/i.test(
++      instructions
++    )
++  )
++    return
++  const visible = join(rows)
++  if (
++    /expired|cancelled|canceled|\bpaid\b|payment (?:complete|received)|ист[её]к|отмен[её]н|оплачен|(?<![\d:])(?:00:)?00:00(?![\d:])/i.test(
++      visible
++    )
++  )
++    return
++  return { visible, rows, anchors }
++}
 diff --git a/core/ui/vault/swap/magic/scanInvoice.ts b/core/ui/vault/swap/magic/scanInvoice.ts
 new file mode 100644
-index 0000000..ba0ac06
+index 0000000..9393560
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/scanInvoice.ts
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,99 @@
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +
-+import { detectInvoice, Snapshot } from './invoice'
++import { detectInvoice } from './invoice'
++import type { Snapshot } from './invoiceText'
 +import type { Goal } from './session'
 +
 +async function activeTab() {
@@ -746,7 +1368,7 @@ index 0000000..ba0ac06
 +// both the DOM and QR evidence from the same active document before signing.
 +export async function scanInvoice(
 +  coins: AccountCoin[],
-+  expected?: Goal['source']
++  expected?: Pick<NonNullable<Goal['source']>, 'tab' | 'documentKey'>
 +) {
 +  const tab = await activeTab()
 +  if (!tab || (expected && expected.tab !== tab.id)) return
@@ -780,6 +1402,7 @@ index 0000000..ba0ac06
 +    documentKey: first.documentKey,
 +    origin: new URL(tab.url).origin,
 +    qr: qr.length > 0,
++    ...(first.ticket && { ticket: first.ticket }),
 +  }
 +  return { ...match, source }
 +}
@@ -797,14 +1420,20 @@ index 0000000..ba0ac06
 +  )
 +}
 diff --git a/core/ui/vault/swap/magic/session.ts b/core/ui/vault/swap/magic/session.ts
-index 85439ba..b20f71e 100644
+index 85439ba..a7309ac 100644
 --- a/core/ui/vault/swap/magic/session.ts
 +++ b/core/ui/vault/swap/magic/session.ts
-@@ -1,6 +1,7 @@
+@@ -1,6 +1,13 @@
  import type { Chain } from '@vultisig/core-chain/Chain'
  import type { TxStatusResult } from '@vultisig/core-chain/tx/status/resolver'
  export type Goal = {
-+  source?: { tab: number; documentKey: string; origin: string; qr: boolean }
++  source?: {
++    tab: number
++    documentKey: string
++    origin: string
++    qr: boolean
++    ticket?: string
++  }
    asset: string
    value: string
    address: string

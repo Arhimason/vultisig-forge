@@ -137,6 +137,8 @@ def build(pin, trial, live):
         run_test(src, "solana-quotes.test.mjs", options=["--test"])
         run_test(src, "magic.test.mts", options=["--test"])
         run_test(src, "invoice.test.mts", options=["--import", "tsx", "--test"])
+        run_test(src, "magic-auto.test.tsx", options=["node_modules/vitest/vitest.mjs", "run"],
+                 directory="core/ui/vault/swap/magic")
         run_test(src, "magic-review.test.tsx", options=["node_modules/vitest/vitest.mjs", "run"],
                  directory="core/ui/vault/swap/magic")
         run_test(src, "home-total.test.mts", options=["--import", "tsx", "--test"])
@@ -157,6 +159,7 @@ def build(pin, trial, live):
         output.mkdir()
         pack(src, output, pin, patches)
         run_test(src, "smoke.mts", options=["--import", "tsx"], args=[output / "extension"])
+        run_test(src, "magic-panel.mts", options=["--import", "tsx"], args=[output / "extension"])
         run_test(src, "home.mts", options=["--import", "tsx"], args=[output / "extension"])
         git(src, "diff", "--exit-code")
         if patches != {p.name: sha(p) for p in series()}:

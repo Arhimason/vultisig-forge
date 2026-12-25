@@ -18,7 +18,9 @@ vi.mock('../../../chain/providers/WalletCoreProvider', () => ({
 vi.mock('../../state/currentVault', () => ({
   useCurrentVaultNullablePublicKey: () => null,
 }))
-vi.mock('./copy', () => ({ useMagicCopy: () => ({ changed: 'blocked' }) }))
+vi.mock('./copy', () => ({
+  useMagicCopy: () => ({ changed: 'blocked', autoStopped: 'paused' }),
+}))
 vi.mock('./portfolio', () => ({
   readBalance: async () => 0n,
   deadline: p => p,
@@ -93,7 +95,12 @@ function Prompt({ swapQuote }) {
     </button>
   )
 }
-const setup = (swap = false, stale = false, invoice = false) => {
+const setup = (
+  swap = false,
+  stale = false,
+  invoice = false,
+  automatic = undefined
+) => {
   const entry = {
     id: 'initial',
     phase: 'review',
@@ -129,6 +136,7 @@ const setup = (swap = false, stale = false, invoice = false) => {
   render(
     <Review
       scope="task"
+      automatic={automatic}
       checkInvoice={async () => false}
       entry={entry}
       step={step}
@@ -181,3 +189,40 @@ it.each([true, false])(
     expect(store.task.phase).toEqual('review')
   }
 )
+
+it.each([true, false])(
+  'checks the rebuilt payload before starting Magic Fast Sign (swap %s)',
+  async swap => {
+    const check = vi.fn(async () => false)
+    const { store } = setup(swap, false, false, {
+      check,
+      signal: new AbortController().signal,
+    })
+    await screen.findByText('paused')
+    expect(check).toHaveBeenCalledTimes(1)
+    expect(check.mock.calls[0][0].toAmount).toBe('10')
+    expect(store.task.phase).toBe('review')
+    expect(screen.queryByText('mock broadcast')).toBeNull()
+  }
+)
+it('does not persist permission on the transition to signing', async () => {
+  const { store } = setup(false, false, false, {
+    check: async () => true,
+    signal: new AbortController().signal,
+  })
+  await screen.findByText('mock broadcast')
+  expect(store.task.phase).toBe('signing')
+  expect(store.task).not.toHaveProperty('automatic')
+})
+it('checks revocation after the last asynchronous check', async () => {
+  const controller = new AbortController()
+  const { store } = setup(false, false, false, {
+    signal: controller.signal,
+    check: async () => {
+      controller.abort()
+      return true
+    },
+  })
+  await screen.findByText('paused')
+  expect(store.task.phase).toBe('review')
+})

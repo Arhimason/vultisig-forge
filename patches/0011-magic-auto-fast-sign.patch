@@ -1,0 +1,967 @@
+diff --git a/clients/extension/src/components/side-panel/ManageMagic.tsx b/clients/extension/src/components/side-panel/ManageMagic.tsx
+index 483440a..86be94c 100644
+--- a/clients/extension/src/components/side-panel/ManageMagic.tsx
++++ b/clients/extension/src/components/side-panel/ManageMagic.tsx
+@@ -1,12 +1,17 @@
+ import { quickSettingsIconWidth } from '@core/ui/settings/constants'
+ import { SettingsItem } from '@core/ui/settings/SettingsItem'
++import { useMagicPreferences } from '@core/ui/vault/swap/magic/useMagicPreferences'
++import { borderRadius } from '@lib/ui/css/borderRadius'
+ import { WandSparklesIcon } from '@lib/ui/icons/WandSparklesIcon'
+ import { Switch } from '@lib/ui/inputs/switch'
++import { getColor } from '@lib/ui/theme/getters'
+ import { useEffect, useState } from 'react'
+ import { useTranslation } from 'react-i18next'
++import styled from 'styled-components'
+ 
+ export function ManageMagic() {
+   const { i18n } = useTranslation()
++  const prefs = useMagicPreferences()
+   const ru = i18n.language.startsWith('ru')
+   const [enabled, setEnabled] = useState(true)
+   useEffect(() => {
+@@ -22,18 +27,96 @@ export function ManageMagic() {
+   }, [])
+   if (!chrome.sidePanel?.open) return null
+   return (
+-    <SettingsItem
+-      data-testid="magic-on-pages"
+-      icon={<WandSparklesIcon />}
+-      iconWidth={quickSettingsIconWidth}
+-      title={ru ? 'Magic на страницах оплаты' : 'Magic on payment pages'}
+-      description={
+-        ru
+-          ? 'Показывать кнопку для открытия боковой панели'
+-          : 'Show a button to open the side panel'
+-      }
+-      control={<Switch checked={enabled} size="large" />}
+-      onClick={() => void chrome.storage.local.set({ magicOnPages: !enabled })}
+-    />
++    <>
++      <SettingsItem
++        data-testid="magic-on-pages"
++        icon={<WandSparklesIcon />}
++        iconWidth={quickSettingsIconWidth}
++        title={ru ? 'Magic на страницах оплаты' : 'Magic on payment pages'}
++        description={
++          ru
++            ? 'Показывать кнопку для открытия боковой панели'
++            : 'Show a button to open the side panel'
++        }
++        control={<Switch checked={enabled} size="large" />}
++        onClick={() =>
++          void chrome.storage.local.set({ magicOnPages: !enabled })
++        }
++      />
++      {prefs && (
++        <>
++          <SettingsItem
++            icon={<WandSparklesIcon />}
++            iconWidth={quickSettingsIconWidth}
++            title="Magic · Auto Fast Sign"
++            description={
++              ru
++                ? 'Подписывать маршрут после запуска'
++                : 'Sign the route after you start it'
++            }
++            control={<Switch checked={prefs.enabled} size="large" />}
++            onClick={() =>
++              void chrome.storage.local.set({ magicAuto: !prefs.enabled })
++            }
++          />
++          <SettingsItem
++            icon={<WandSparklesIcon />}
++            iconWidth={quickSettingsIconWidth}
++            title={ru ? 'Порог, USD' : 'Threshold, USD'}
++            description={
++              ru
++                ? 'До этой суммы галочка уже стоит. Выше её можно включить вручную.'
++                : 'Checked by default up to this amount. Above it, opt in per payment.'
++            }
++            control={
++              <Limit
++                key={prefs.limit}
++                aria-label="Magic USD"
++                type="number"
++                min="0"
++                step="0.01"
++                defaultValue={prefs.limit}
++                onKeyDown={e => {
++                  if (e.key === 'Enter') e.currentTarget.blur()
++                }}
++                onBlur={e => {
++                  const input = e.currentTarget
++                  if (!input.value || !input.validity.valid)
++                    input.value = String(prefs.limit)
++                  else
++                    void chrome.storage.local.set({
++                      magicLimit: input.valueAsNumber,
++                    })
++                }}
++              />
++            }
++          />
++          <SettingsItem
++            icon={<WandSparklesIcon />}
++            iconWidth={quickSettingsIconWidth}
++            title={ru ? 'Запоминать на 6 часов' : 'Remember for 6 hours'}
++            description={
++              ru
++                ? 'По умолчанию в Auto Fast Sign. Пароль общий для кошелька.'
++                : 'Default for Auto Fast Sign. Shared across this vault.'
++            }
++            control={<Switch checked={prefs.remember} size="large" />}
++            onClick={() =>
++              void chrome.storage.local.set({ magicRemember: !prefs.remember })
++            }
++          />
++        </>
++      )}
++    </>
+   )
+ }
++
++const Limit = styled.input`
++  width: 90px;
++  color: ${getColor('text')};
++  background: ${getColor('settingsFieldBackground')};
++  border: 1px solid ${getColor('foregroundSuper')};
++  padding: 8px;
++  ${borderRadius.sm};
++  font: inherit;
++`
+diff --git a/core/ui/mpc/fast/FastVaultPasswordModal.tsx b/core/ui/mpc/fast/FastVaultPasswordModal.tsx
+index ac3a59c..1125da6 100644
+--- a/core/ui/mpc/fast/FastVaultPasswordModal.tsx
++++ b/core/ui/mpc/fast/FastVaultPasswordModal.tsx
+@@ -58,6 +58,7 @@ type FastVaultPasswordModalProps = OnBackProp & {
+   description: string
+   showModal?: boolean
+   withPasswordCache?: boolean
++  rememberInitially?: boolean
+ }
+ 
+ /**
+@@ -73,6 +74,7 @@ export const FastVaultPasswordModal: React.FC<FastVaultPasswordModalProps> = ({
+   subtitle,
+   description,
+   withPasswordCache = false,
++  rememberInitially = false,
+ }) => {
+   const { t } = useTranslation()
+   const vaultId = getVaultId(useCurrentVault())
+@@ -134,7 +136,7 @@ export const FastVaultPasswordModal: React.FC<FastVaultPasswordModalProps> = ({
+ 
+     let cancelled = false
+ 
+-    setCachePassword(false)
++    setCachePassword(withPasswordCache && rememberInitially)
+ 
+     if (!withPasswordCache) return
+ 
+@@ -150,7 +152,13 @@ export const FastVaultPasswordModal: React.FC<FastVaultPasswordModalProps> = ({
+     return () => {
+       cancelled = true
+     }
+-  }, [showModal, withPasswordCache, vaultId, finishWithCachedPassword])
++  }, [
++    showModal,
++    rememberInitially,
++    withPasswordCache,
++    vaultId,
++    finishWithCachedPassword,
++  ])
+ 
+   const onSubmit = ({ password }: Schema) => {
+     mutate({ vaultId, password })
+diff --git a/core/ui/mpc/keysign/prompt/FastVaultStartKeysignPrompt.tsx b/core/ui/mpc/keysign/prompt/FastVaultStartKeysignPrompt.tsx
+index 0dc06f0..bd0d46f 100644
+--- a/core/ui/mpc/keysign/prompt/FastVaultStartKeysignPrompt.tsx
++++ b/core/ui/mpc/keysign/prompt/FastVaultStartKeysignPrompt.tsx
+@@ -3,7 +3,7 @@ import { DevicesIcon } from '@lib/ui/icons/DevicesIcon'
+ import { HStack } from '@lib/ui/layout/Stack'
+ import { useMutation } from '@tanstack/react-query'
+ import { shouldBePresent } from '@vultisig/lib-utils/assert/shouldBePresent'
+-import { useState } from 'react'
++import { useContext, useEffect, useState } from 'react'
+ import { useTranslation } from 'react-i18next'
+ import styled from 'styled-components'
+ 
+@@ -12,6 +12,7 @@ import {
+   FastVaultPasswordModal,
+   FastVaultPasswordModalResult,
+ } from '../../fast/FastVaultPasswordModal'
++import { AutoStart } from './autoStart'
+ import { StartKeysignPromptProps } from './StartKeysignPromptProps'
+ 
+ const FastSignButton = styled(Button)`
+@@ -38,6 +39,18 @@ export const FastVaultStartKeysignPrompt = (props: StartKeysignPromptProps) => {
+       ? navigationProps.keysignPayload
+       : undefined
+ 
++  const auto = useContext(AutoStart)
++  const [automatic, setAutomatic] = useState(false)
++  const ready = !!keysignPayload && !isLoading
++  useEffect(() => {
++    if (auto && !auto.signal.aborted && ready) setAutomatic(true)
++  }, [auto, ready])
++  function cancel() {
++    auto?.cancel()
++    setAutomatic(false)
++    setShowModal(false)
++  }
++
+   // Sign what the network accepts now, not what it accepted when this screen
+   // mounted. `null` means the rebuild failed and the ceremony is abandoned.
+   const resolvePayload = async () =>
+@@ -69,10 +82,11 @@ export const FastVaultStartKeysignPrompt = (props: StartKeysignPromptProps) => {
+     const payload = await resolvePayload()
+     if (!payload) {
+       // Drop back to the verify screen, which is where the failure is shown.
+-      setShowModal(false)
++      cancel()
+       return
+     }
+ 
++    if (automatic && (!auto || auto.signal.aborted)) return
+     navigate({
+       id: 'keysign',
+       state: {
+@@ -98,21 +112,28 @@ export const FastVaultStartKeysignPrompt = (props: StartKeysignPromptProps) => {
+           kind="secondary"
+           loading={isPairedStarting}
+           icon={<DevicesIcon />}
+-          onClick={() => startPaired()}
++          onClick={() => {
++            cancel()
++            startPaired()
++          }}
+         >
+           {t('paired')}
+         </PairedButton>
+         <FastSignButton
+           disabled={disabled}
+           loading={isLoading}
+-          onClick={() => setShowModal(true)}
++          onClick={() => {
++            cancel()
++            setShowModal(true)
++          }}
+         >
+           {t('fast_sign')}
+         </FastSignButton>
+       </HStack>
+       <FastVaultPasswordModal
+-        showModal={showModal}
+-        onBack={() => setShowModal(false)}
++        showModal={showModal || (automatic && !!auto && !auto.signal.aborted)}
++        rememberInitially={automatic && auto?.remember}
++        onBack={cancel}
+         onFinish={onGetPassword}
+         description={t('fast_vault_password_start_keysign_description')}
+         withPasswordCache
+diff --git a/core/ui/mpc/keysign/prompt/autoStart.ts b/core/ui/mpc/keysign/prompt/autoStart.ts
+new file mode 100644
+index 0000000..b56c78c
+--- /dev/null
++++ b/core/ui/mpc/keysign/prompt/autoStart.ts
+@@ -0,0 +1,10 @@
++import { createContext } from 'react'
++
++export const AutoStart = createContext<
++  | {
++      remember: boolean
++      signal: AbortSignal
++      cancel: () => void
++    }
++  | undefined
++>(undefined)
+diff --git a/core/ui/mpc/keysign/review/KeysignReviewSheet.tsx b/core/ui/mpc/keysign/review/KeysignReviewSheet.tsx
+index 2054e2e..cf77d0f 100644
+--- a/core/ui/mpc/keysign/review/KeysignReviewSheet.tsx
++++ b/core/ui/mpc/keysign/review/KeysignReviewSheet.tsx
+@@ -10,7 +10,7 @@ import {
+ } from '@vultisig/core-mpc/types/vultisig/keysign/v1/keysign_message_pb'
+ import { updateAtIndex } from '@vultisig/lib-utils/array/updateAtIndex'
+ import { match } from '@vultisig/lib-utils/match'
+-import { ReactNode, useState } from 'react'
++import { ReactNode, useContext, useEffect, useState } from 'react'
+ import { useTranslation } from 'react-i18next'
+ 
+ import {
+@@ -20,6 +20,7 @@ import {
+ import { BlockaidTxScan } from '../../../chain/security/blockaid/tx/BlockaidTxScan'
+ import { BlockaidTxScanResult } from '../../../chain/security/blockaid/tx/queries/blockaidTxValidation'
+ import { useBlockaidTxScanQuery } from '../../../chain/security/blockaid/tx/queries/useBlockaidTxScanQuery'
++import { AutoStart } from '../prompt/autoStart'
+ import { RefetchableKeysignPayloadQuery } from '../start/refreshKeysignPayload'
+ import { resolveStartKeysignPromptProps } from '../start/resolveStartKeysignPromptProps'
+ import { StartKeysignPromptWithRefresh } from '../start/StartKeysignPromptWithRefresh'
+@@ -90,8 +91,15 @@ export const KeysignReviewSheet = ({
+     new Array(terms.length).fill(false)
+   )
+ 
+-  const { data: scanResult, isScanning } =
+-    useBlockaidTxScanQuery(keysignPayloadQuery)
++  const {
++    data: scanResult,
++    isScanning,
++    error: scanError,
++  } = useBlockaidTxScanQuery(keysignPayloadQuery)
++  const auto = useContext(AutoStart)
++  useEffect(() => {
++    if (scanResult || scanError) auto?.cancel()
++  }, [auto, scanResult, scanError])
+   // "Continue anyway" waives the verdict for the payload it was given for, and
+   // that payload only: a rebuilt transaction (new fee settings, a refresh at
+   // sign time) is scanned afresh and shows its own warning.
+diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
+index 228a08a..3c75652 100644
+--- a/core/ui/vault/swap/magic/Magic.tsx
++++ b/core/ui/vault/swap/magic/Magic.tsx
+@@ -8,6 +8,7 @@ import { getColor } from '@lib/ui/theme/getters'
+ import { Chain } from '@vultisig/core-chain/Chain'
+ import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
+ import { areEqualCoins } from '@vultisig/core-chain/coin/Coin'
++import { getBlockaidTxValidationInput } from '@vultisig/core-mpc/security/blockaid/tx/validation/input'
+ import { toKeysignLibType } from '@vultisig/core-mpc/types/utils/libType'
+ import { getVaultId } from '@vultisig/core-mpc/vault/Vault'
+ import { useEffect, useEffectEvent, useRef, useState } from 'react'
+@@ -16,8 +17,12 @@ import styled, { keyframes } from 'styled-components'
+ 
+ import { useCoinPricesQuery } from '../../../chain/coin/price/queries/useCoinPricesQuery'
+ import { useAssertWalletCore } from '../../../chain/providers/WalletCoreProvider'
++import { getBlockaidTxValidationQuery } from '../../../chain/security/blockaid/tx/queries/blockaidTxValidation'
+ import { getSendFeeEstimateWithTronMemo } from '../../../mpc/keysign/fee/tronMemoFee'
+ import { useCoreViewState } from '../../../navigation/hooks/useCoreViewState'
++import { usePasscode } from '../../../passcodeEncryption/state/passcode'
++import { useIsPasscodeRequired } from '../../../passcodeEncryption/state/useIsPasscodeRequired'
++import { useIsBlockaidEnabled } from '../../../storage/blockaid'
+ import { SendCoinInput } from '../../send/components/SendCoinInput'
+ import { SendInputContainer } from '../../send/components/SendInputContainer'
+ import {
+@@ -28,8 +33,18 @@ import { InternalSendFormFieldsStateProvider } from '../../send/state/formFields
+ import {
+   useCurrentVault,
+   useCurrentVaultNullablePublicKey,
++  useCurrentVaultSecurityType,
+ } from '../../state/currentVault'
+ import { usePortfolioVaultCoins } from '../../state/currentVaultCoins'
++import {
++  authorize,
++  budget,
++  checkBudget,
++  defaultChecked,
++  eligible,
++  Grant,
++  matchesRoute,
++} from './autoSign'
+ import { useMagicCopy } from './copy'
+ import { Asset, display, key, parseAmount, usd } from './plan'
+ import { deadline, readBalance, search } from './portfolio'
+@@ -38,6 +53,7 @@ import { Review, ReviewInput } from './Review'
+ import { invoiceCurrent, scanInvoice } from './scanInvoice'
+ import { changePending, Goal, Leg, Pending, readPending } from './session'
+ import { track } from './track'
++import { useMagicPreferences } from './useMagicPreferences'
+ 
+ type Result = Awaited<ReturnType<typeof search>>
+ 
+@@ -53,7 +69,7 @@ export function Magic() {
+   )
+   const prices = useCoinPricesQuery({ coins, fiatCurrency: 'usd' })
+   const [review, setReview] =
+-    useState<Pick<ReviewInput, 'entry' | 'step' | 'from'>>()
++    useState<Pick<ReviewInput, 'entry' | 'step' | 'from' | 'automatic'>>()
+   const [pending, setPending] = useState<Pending>()
+   const [loaded, setLoaded] = useState(false)
+   const [goal, setGoal] = useState<Goal>({
+@@ -83,6 +99,28 @@ export function Magic() {
+   const plan = result?.plans[selected]
+   const next = plan?.steps[0]
+   const waiting = pending?.phase === 'waiting' && !error
++  const prefs = useMagicPreferences()
++  const fast = useCurrentVaultSecurityType() === 'fast'
++  const [passcode] = usePasscode()
++  const locked = useIsPasscodeRequired() && !passcode
++  const scanEnabled = useIsBlockaidEnabled()
++  const [optIn, setOptIn] = useState<boolean>()
++  const grant = useRef<Grant | undefined>(undefined)
++  function revoke() {
++    grant.current?.controller.abort()
++    grant.current = undefined
++  }
++  useEffect(() => () => revoke(), [scope])
++  useEffect(() => {
++    if (locked || !fast || !prefs?.enabled) {
++      revoke()
++      setReview(r => (r?.automatic ? undefined : r))
++    }
++  }, [locked, fast, prefs?.enabled])
++  const route = plan && result && { ...result, steps: plan.steps, amount }
++  const available =
++    fast && !locked && goal.pay && !!route && !!prefs && eligible(route, prefs)
++  const automatic = available && (optIn ?? defaultChecked(route, prefs))
+   const credit = pending?.leg?.credit
+   const creditCoin = coins.find(a => key(a) === credit?.asset)
+   useEffect(() => {
+@@ -145,6 +183,8 @@ export function Magic() {
+     auto.current = false
+   }
+   function edit(change: Partial<Goal>) {
++    revoke()
++    setOptIn(v => (v === false ? false : undefined))
+     touch()
+     const manual =
+       'address' in change ||
+@@ -168,16 +208,20 @@ export function Magic() {
+     update(entry)
+   }
+   function fail() {
++    revoke()
+     setReview(undefined)
+     setError(c.session)
+   }
+   async function clear() {
++    revoke()
++    setOptIn(undefined)
+     touch()
+     await save(pending)
+     if (pending?.phase === 'done') edit({ value: '', address: '' })
+   }
+   async function run(resume?: Pending) {
+     if (!target || !amount || busy) return
++    if (!resume) setOptIn(v => (v === false ? false : undefined))
+     const task = new AbortController()
+     controller.current = task
+     setError('')
+@@ -341,10 +385,57 @@ export function Magic() {
+     const entry = { ...base, phase: 'review' as const, leg }
+     task.signal.throwIfAborted()
+     await save(prev, entry)
+-    if (!task.signal.aborted) setReview({ entry, step, from })
++    if (task.signal.aborted) return
++    const permit = grant.current
++    const current = { ...value, steps: value.plans[index].steps, amount }
++    if (
++      !permit ||
++      permit.scope !== scope ||
++      !matchesRoute(permit, entry, current)
++    ) {
++      revoke()
++      setReview({ entry, step, from })
++      return
++    }
++    const { signal } = permit.controller
++    setReview({
++      entry,
++      step,
++      from,
++      automatic: {
++        signal,
++        remember: permit.prefs.remember,
++        cancel: () => {
++          permit.controller.abort()
++          setReview(r => (r?.entry === entry ? { entry, step, from } : r))
++        },
++        check: async (p, estimate) => {
++          if (
++            signal.aborted ||
++            p.vaultPublicKeyEcdsa !== getVaultId(vault) ||
++            p.vaultLocalPartyId !== vault.localPartyId
++          )
++            return false
++          if (scanEnabled) {
++            const input = await deadline(
++              getBlockaidTxValidationInput({ payload: p, walletCore })
++            )
++            if (
++              input &&
++              (await deadline(getBlockaidTxValidationQuery(input).queryFn()))
++            )
++              return false
++          }
++          return deadline(checkBudget(permit, entry, current, p, estimate))
++        },
++      },
++    })
+   }
+   async function proceed() {
+     if (!target || !plan || !result || busy) return
++    revoke()
++    if (automatic && route && prefs)
++      grant.current = authorize(scope, goal, route, prefs)
+     const task = new AbortController()
+     controller.current = task
+     setBusy(true)
+@@ -415,7 +506,7 @@ export function Magic() {
+     return () => task.abort()
+   }, [pending, creditCoin, c.session, scope])
+ 
+-  if (review)
++  if (review && !(review.automatic && (locked || !fast || !prefs?.enabled)))
+     return (
+       <Review
+         {...review}
+@@ -424,6 +515,8 @@ export function Magic() {
+         update={update}
+         fail={fail}
+         close={() => {
++          revoke()
++          setOptIn(false)
+           setReview(undefined)
+           if (!review.entry.history.length) void save(review.entry).catch(fail)
+         }}
+@@ -641,7 +734,13 @@ export function Magic() {
+                 </section>
+                 {!!pending.history.length && <Receipt entry={pending} />}
+                 {(pending.phase === 'review' || pending.phase === 'replan') && (
+-                  <Button disabled={!amount} onClick={() => void run(pending)}>
++                  <Button
++                    disabled={!amount}
++                    onClick={() => {
++                      revoke()
++                      void run(pending)
++                    }}
++                  >
+                     {c.retry}
+                   </Button>
+                 )}
+@@ -707,7 +806,10 @@ export function Magic() {
+                           {c.cost}
+                           <select
+                             value={selected}
+-                            onChange={e => select(Number(e.target.value))}
++                            onChange={e => {
++                              setOptIn(v => (v === false ? false : undefined))
++                              select(Number(e.target.value))
++                            }}
+                           >
+                             {result.plans.map((p, i) => (
+                               <option key={i} value={i}>
+@@ -757,14 +859,45 @@ export function Magic() {
+                       </section>
+                       {(next || goal.pay) && (
+                         <>
++                          {fast && goal.pay && prefs?.enabled && (
++                            <section>
++                              <label
++                                className="source"
++                                htmlFor="magic-auto-sign"
++                              >
++                                Auto Fast Sign · ≈ $
++                                {usd(result.dest, amount).toFixed(2)}
++                                <input
++                                  id="magic-auto-sign"
++                                  type="checkbox"
++                                  checked={automatic}
++                                  disabled={!available}
++                                  onChange={e => setOptIn(e.target.checked)}
++                                />
++                              </label>
++                              <small>
++                                {available
++                                  ? automatic
++                                    ? c.auto
++                                    : c.manual
++                                  : c.autoOff}
++                              </small>
++                              {automatic && (
++                                <small>
++                                  {c.cap} · $
++                                  {budget(usd(result.dest, amount)).toFixed(2)}
++                                </small>
++                              )}
++                            </section>
++                          )}
+                           <small>
+-                            {c.estimate} {c.resume}
++                            {!automatic && c.estimate} {c.resume}
+                           </small>
+                           <Button
+                             icon={<SparkleIcon aria-hidden />}
+                             onClick={proceed}
+                           >
+-                            {c.start}
++                            {automatic ? c.autoStart : c.start}
+                           </Button>
+                         </>
+                       )}
+diff --git a/core/ui/vault/swap/magic/Review.tsx b/core/ui/vault/swap/magic/Review.tsx
+index 3616c4d..81d424a 100644
+--- a/core/ui/vault/swap/magic/Review.tsx
++++ b/core/ui/vault/swap/magic/Review.tsx
+@@ -4,6 +4,7 @@ import { getKeysignSwapPayload } from '@vultisig/core-mpc/keysign/swap/getKeysig
+ import { getKeysignCoin } from '@vultisig/core-mpc/keysign/utils/getKeysignCoin'
+ import { getKeysignLastValidBlockHeight } from '@vultisig/core-mpc/keysign/utils/getKeysignLastValidBlockHeight'
+ import { fromCommCoin } from '@vultisig/core-mpc/types/utils/commCoin'
++import type { KeysignPayload } from '@vultisig/core-mpc/types/vultisig/keysign/v1/keysign_message_pb'
+ import { getRecordUnionValue } from '@vultisig/lib-utils/record/union/getRecordUnionValue'
+ import { useEffect, useRef, useState } from 'react'
+ 
+@@ -11,6 +12,7 @@ import { useAssertWalletCore } from '../../../chain/providers/WalletCoreProvider
+ import { KeysignActionProvider } from '../../../mpc/keysign/action/KeysignActionProvider'
+ import { KeysignMutationListenerProvider } from '../../../mpc/keysign/action/state/keysignMutationListener'
+ import { getKeysignFeeAmount } from '../../../mpc/keysign/fee/tronMemoFee'
++import { AutoStart } from '../../../mpc/keysign/prompt/autoStart'
+ import { StartKeysignFlow } from '../../../mpc/keysign/start/StartKeysignFlow'
+ import { StartKeysignProviders } from '../../../mpc/keysign/start/StartKeysignProviders'
+ import { useCoreViewState } from '../../../navigation/hooks/useCoreViewState'
+@@ -28,6 +30,12 @@ import { deadline, readBalance } from './portfolio'
+ import { changePending, Leg, Pending } from './session'
+ 
+ export type ReviewInput = {
++  automatic?: {
++    signal: AbortSignal
++    remember: boolean
++    cancel: () => void
++    check: (p: KeysignPayload, fee?: bigint) => Promise<boolean>
++  }
+   scope: string
+   entry: Pending & { leg: Leg }
+   from: Asset
+@@ -70,7 +78,9 @@ export function Review(props: ReviewInput) {
+       }
+   return (
+     <NavigationProvider initialValue={{ history: [view] }}>
+-      <ReviewBody {...props} />
++      <AutoStart.Provider value={props.automatic}>
++        <ReviewBody {...props} />
++      </AutoStart.Provider>
+     </NavigationProvider>
+   )
+ }
+@@ -110,6 +120,7 @@ function Sign({
+   fail,
+   step,
+   checkInvoice,
++  automatic,
+ }: ReviewInput) {
+   const [{ keysignPayload, swapQuote }] = useCoreViewState<'keysign'>()
+   const c = useMagicCopy()
+@@ -162,6 +173,7 @@ function Sign({
+             ).catch(() => undefined)
+           : undefined,
+       ])
++      if (automatic && !(await automatic.check(p, estimated))) throw Error()
+       if (goal.source && !(await checkInvoice())) throw Error()
+       if (
+         step &&
+@@ -170,6 +182,7 @@ function Sign({
+           step.quote.expiresAt <= Date.now())
+       )
+         throw Error()
++      if (automatic?.signal.aborted) throw Error()
+       const signing: Pending = {
+         ...entry,
+         id: crypto.randomUUID(),
+@@ -181,6 +194,7 @@ function Sign({
+         },
+       }
+       if (!(await changePending(scope, entry.id, signing))) throw Error()
++      if (automatic?.signal.aborted) throw Error()
+       setLocked(signing)
+     }
+     void claim().catch(() => block(true))
+@@ -193,8 +207,12 @@ function Sign({
+     publicKey,
+     walletCore,
+     checkInvoice,
++    automatic,
+   ])
+-  if (blocked) return <button onClick={close}>{c.changed}</button>
++  if (blocked)
++    return (
++      <button onClick={close}>{automatic ? c.autoStopped : c.changed}</button>
++    )
+   if (!locked) return null
+   return (
+     <KeysignMutationListenerProvider
+diff --git a/core/ui/vault/swap/magic/autoSign.ts b/core/ui/vault/swap/magic/autoSign.ts
+new file mode 100644
+index 0000000..633fe62
+--- /dev/null
++++ b/core/ui/vault/swap/magic/autoSign.ts
+@@ -0,0 +1,211 @@
++import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
++import { getErc20Prices } from '@vultisig/core-chain/coin/price/evm/getErc20Prices'
++import { getCoinPrices } from '@vultisig/core-chain/coin/price/getCoinPrices'
++import type { KeysignPayload } from '@vultisig/core-mpc/types/vultisig/keysign/v1/keysign_message_pb'
++
++import { Asset, key, Step, usd } from './plan'
++import type { Goal, Pending } from './session'
++
++export type Preferences = { enabled: boolean; limit: number; remember: boolean }
++
++export async function readPreferences(): Promise<Preferences> {
++  const { magicAuto, magicLimit, magicRemember } =
++    await chrome.storage.local.get(['magicAuto', 'magicLimit', 'magicRemember'])
++  return {
++    enabled: magicAuto === undefined || magicAuto === true,
++    limit:
++      magicLimit === undefined
++        ? 100
++        : typeof magicLimit === 'number' &&
++            Number.isFinite(magicLimit) &&
++            magicLimit > 0
++          ? magicLimit
++          : 0,
++    remember: magicRemember === undefined || magicRemember === true,
++  }
++}
++
++type Route = {
++  dest: Asset
++  fee: Asset
++  assets: Asset[]
++  sendGas: bigint
++  steps: Step[]
++  amount: bigint
++}
++
++const gasFor = (route: Route, step: Step) =>
++  route.assets.find(a => !a.id && a.chain === step.from.chain)
++const assetsFor = (r: Route) => [
++  r.dest,
++  r.fee,
++  ...r.steps.flatMap(s => [s.from, s.to, gasFor(r, s)]),
++]
++export const budget = (base: number) => 1 + base * 0.03
++
++// Never offset a fee with a projected gain on another swap.
++function costs(r: Route, fee?: bigint, transactions = 1) {
++  const send = !r.steps.length && fee !== undefined ? fee : r.sendGas
++  return (
++    usd(r.fee, send) +
++    r.steps.reduce((sum, s, i) => {
++      const gas = gasFor(r, s)
++      if (!gas) return Infinity
++      const reserve =
++        i === 0 && fee !== undefined ? fee * BigInt(transactions) : s.from.gas
++      return (
++        sum +
++        usd(gas, reserve) +
++        Math.max(0, usd(s.from, s.input) - usd(s.to, s.output))
++      )
++    }, 0)
++  )
++}
++
++export const defaultChecked = (route: Route, prefs: Preferences) =>
++  eligible(route, prefs) && usd(route.dest, route.amount) <= prefs.limit
++
++export function eligible(route: Route, preferences: Preferences) {
++  const base = usd(route.dest, route.amount)
++  return (
++    preferences.enabled &&
++    base > 0 &&
++    Number.isFinite(base) &&
++    assetsFor(route).every(
++      a =>
++        a &&
++        (a.priceProviderId || (a.id && isChainOfKind(a.chain, 'evm'))) &&
++        Number.isFinite(a.price) &&
++        a.price > 0
++    ) &&
++    route.steps.every(
++      s =>
++        s.quote?.recipient === s.to.address &&
++        s.input > 0n &&
++        s.output > 0n &&
++        usd(s.from, s.input) <= base + budget(base)
++    ) &&
++    costs(route) <= budget(base)
++  )
++}
++
++// This capability is created only by the route button. Never serialize it.
++export function authorize(
++  scope: string,
++  goal: Goal,
++  route: Route,
++  prefs: Preferences
++) {
++  return { scope, goal, route, prefs, controller: new AbortController() }
++}
++export type Grant = ReturnType<typeof authorize>
++
++export function matchesRoute(grant: Grant, entry: Pending, route: Route) {
++  const original = grant.route
++  const remaining = original.steps.slice(entry.history.length)
++  return (
++    !grant.controller.signal.aborted &&
++    entry.goal === grant.goal &&
++    key(route.dest) === key(original.dest) &&
++    route.amount === original.amount &&
++    entry.history.length <= original.steps.length &&
++    remaining.length === route.steps.length &&
++    route.steps.every((s, i) => {
++      const expected = remaining[i]
++      return (
++        s.kind === expected.kind &&
++        s.provider === expected.provider &&
++        key(s.from) === key(expected.from) &&
++        key(s.to) === key(expected.to) &&
++        s.input <= expected.input &&
++        s.quote?.recipient === s.to.address
++      )
++    })
++  )
++}
++
++export async function checkBudget(
++  grant: Grant,
++  entry: Pending,
++  route: Route,
++  p: KeysignPayload,
++  fee?: bigint
++) {
++  const step = route.steps[0]
++  const approval = p.erc20ApprovePayload
++  if (
++    fee === undefined ||
++    fee < 0n ||
++    !matchesRoute(grant, entry, route) ||
++    p.dappMetadata ||
++    p.isQbtcClaim ||
++    p.contractPayload?.case ||
++    p.signData?.case ||
++    (!step && p.memo) ||
++    (p.blockchainSpecific.case === 'polkadotSpecific' &&
++      p.blockchainSpecific.value.allowDeath)
++  )
++    return false
++  if (approval) {
++    const quote = step?.quote?.quote
++    const tx = quote && 'general' in quote ? quote.general.tx : undefined
++    const spender = tx && 'evm' in tx ? tx.evm.approvalAddress : undefined
++    if (
++      !step?.from.id ||
++      approval.amount !== String(step.input) ||
++      !approval.spender ||
++      approval.spender !== (spender ?? p.toAddress)
++    )
++      return false
++  }
++  const assets = new Set(assetsFor(route))
++  const ids = [...assets].flatMap(a =>
++    a?.priceProviderId ? [a.priceProviderId] : []
++  )
++  const contracts = new Map<string, number>()
++  await Promise.all(
++    [...assets].map(async a => {
++      if (!a || a.priceProviderId || !a.id || !isChainOfKind(a.chain, 'evm'))
++        return
++      const prices = await getErc20Prices({
++        chain: a.chain,
++        ids: [a.id],
++        fiatCurrency: 'usd',
++      })
++      contracts.set(key(a), prices[a.id.toLowerCase()])
++    })
++  )
++  const prices = ids.length
++    ? await getCoinPrices({ ids, fiatCurrency: 'usd' })
++    : {}
++  const fresh = (a: Asset) => ({
++    ...a,
++    price: a.priceProviderId
++      ? prices[a.priceProviderId.toLowerCase()]
++      : (contracts.get(key(a)) ?? 0),
++  })
++  const current = {
++    ...route,
++    dest: fresh(route.dest),
++    fee: fresh(route.fee),
++    assets: route.assets.map(fresh),
++    steps: route.steps.map(s => ({
++      ...s,
++      from: fresh(s.from),
++      to: fresh(s.to),
++    })),
++  }
++  const prefs = await readPreferences()
++  const spent = entry.history.reduce(
++    (sum, s) =>
++      sum +
++      (s.cost === null || s.estimatedFee ? Infinity : Math.max(0, s.cost)),
++    0
++  )
++  const count = approval ? (approval.resetAllowanceFirst ? 3 : 2) : 1
++  return (
++    eligible(current, prefs) &&
++    spent + costs(current, fee, count) <= budget(entry.baseUsd) &&
++    !grant.controller.signal.aborted
++  )
++}
+diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
+index 265f452..5a7994f 100644
+--- a/core/ui/vault/swap/magic/copy.ts
++++ b/core/ui/vault/swap/magic/copy.ts
+@@ -1,6 +1,14 @@
+ import { useTranslation } from 'react-i18next'
+ 
+ const en = {
++  auto: 'Automatically sign this route, including swaps and the final transfer.',
++  manual:
++    'Confirm each step manually. You can enable Auto Fast Sign for this payment.',
++  autoOff: 'Manual signing required. Check prices and fees.',
++  autoStart: 'Sign and pay',
++  autoStopped:
++    'Automatic signing stopped. Return to Magic and review the route.',
++  cap: 'Estimated fee and swap cost limit',
+   invoice: 'Invoice from',
+   expired:
+     'Could not verify this invoice. Check the payment page and reopen Magic.',
+@@ -64,6 +72,14 @@ const en = {
+     'Exclude assets you want to keep. Network fees may still require native coins.',
+ }
+ const ru: typeof en = {
++  auto: 'Автоматически подписать обмены и перевод по этому маршруту.',
++  manual:
++    'Каждый шаг требует подтверждения. Можно включить Auto Fast Sign для этой оплаты.',
++  autoOff: 'Нужна ручная подпись. Проверьте цены и комиссии.',
++  autoStart: 'Подписать и оплатить',
++  autoStopped:
++    'Автоподпись остановлена. Вернитесь в Magic и проверьте маршрут.',
++  cap: 'Лимит расчётных расходов на обмены и комиссии',
+   invoice: 'Счёт со страницы',
+   expired:
+     'Не удалось сверить счёт. Проверьте страницу оплаты и откройте Magic заново.',
+diff --git a/core/ui/vault/swap/magic/useMagicPreferences.ts b/core/ui/vault/swap/magic/useMagicPreferences.ts
+new file mode 100644
+index 0000000..a57a934
+--- /dev/null
++++ b/core/ui/vault/swap/magic/useMagicPreferences.ts
+@@ -0,0 +1,31 @@
++import { useEffect, useState } from 'react'
++
++import { Preferences, readPreferences } from './autoSign'
++
++export function useMagicPreferences() {
++  const [prefs, set] = useState<Preferences>()
++  useEffect(() => {
++    let revision = 0
++    function load() {
++      const id = ++revision
++      void readPreferences()
++        .then(value => {
++          if (id === revision) set(value)
++        })
++        .catch(() => {
++          if (id === revision) set(undefined)
++        })
++    }
++    function changed(changes: Record<string, chrome.storage.StorageChange>) {
++      if (changes.magicAuto || changes.magicLimit || changes.magicRemember)
++        load()
++    }
++    chrome.storage.local.onChanged.addListener(changed)
++    load()
++    return () => {
++      revision++
++      chrome.storage.local.onChanged.removeListener(changed)
++    }
++  }, [])
++  return prefs
++}

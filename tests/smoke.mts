@@ -468,6 +468,142 @@ try {
     endpoint
   )
   console.log('Ethereum RPC editor, save and reload without VULT OK')
+  await worker.evaluate(() => chrome.storage.local.remove('customRpcOverrides'))
+  // Fast Vault fixture. Stop at the real password dialog. All network responses are local.
+  await worker.evaluate(
+    vault =>
+      chrome.storage.local.set({
+        vaults: [
+          {
+            ...vault,
+            lastPasswordVerificationTime: Date.now(),
+            signers: [...vault.signers, 'Server-0000000000000001'],
+          },
+        ],
+      }),
+    vault
+  )
+  await page.route(/\/evm\/json-rpc\/scan/, route =>
+    route.fulfill({ json: { validation: { result_type: 'Benign' } } })
+  )
+  await home()
+  await page.getByTestId('settings-button').click()
+  const limit = page.getByLabel('Magic USD')
+  assert.equal(await limit.inputValue(), '100')
+  await limit.fill('50')
+  await limit.press('Enter')
+  await page.waitForFunction(
+    async () => (await chrome.storage.local.get('magicLimit')).magicLimit === 50
+  )
+  await home()
+  await shortcut.click()
+  await magic.locator('textarea').fill(recipient)
+  const automatic = magic.locator('#magic-auto-sign')
+  await magic.getByPlaceholder('0.00').fill('0.051')
+  await compare.click()
+  await automatic.waitFor()
+  assert.equal(await automatic.isDisabled(), false)
+  assert.equal(await automatic.isChecked(), false)
+  await automatic.check()
+  await magic.getByText('Sign and pay', { exact: true }).waitFor()
+  await magic.getByPlaceholder('0.00').fill('0.05')
+  await compare.click()
+  await automatic.waitFor()
+  assert.equal(await automatic.isChecked(), true)
+  await automatic.uncheck()
+  await start.waitFor()
+  await automatic.check()
+  await magic.getByText('Sign and pay', { exact: true }).click()
+  const modal = page.getByTestId('fast-vault-password-modal')
+  await modal.waitFor()
+  assert.equal(await modal.getByRole('checkbox').isChecked(), true)
+  await modal.getByText('Remember password for 6 hours').waitFor()
+  assert.equal(
+    (
+      await worker.evaluate(
+        async k => (await chrome.storage.session.get(k))[k],
+        scope
+      )
+    ).phase,
+    'review'
+  )
+  console.log(
+    'Magic payment threshold, opt-out, Fast Sign password prompt and 6h default OK'
+  )
+  // Disposable cache entry, offline network. A missing price must stop
+  // the rebuilt transaction before the signing flow is mounted.
+  await home()
+  await worker.evaluate(
+    async ({ scope, vaultId }) => {
+      await chrome.storage.session.remove(scope)
+      await chrome.storage.session.set({
+        fastVaultPasswordCache: {
+          [vaultId]: {
+            password: 'offline-fixture',
+            expiresAt: Date.now() + 60000,
+          },
+        },
+      })
+    },
+    { scope, vaultId }
+  )
+  await shortcut.click()
+  await magic.locator('textarea').fill(recipient)
+  await magic.getByPlaceholder('0.00').fill('0.051')
+  await compare.click()
+  await automatic.waitFor()
+  assert.equal(await automatic.isChecked(), false)
+  await start.click()
+  const ready = page
+    .getByRole('button', { name: 'Fast Sign', exact: true })
+    .and(page.locator(':enabled'))
+  await ready.waitFor()
+  await page.waitForTimeout(450)
+  assert.equal(await ready.isVisible(), true)
+  assert.equal(await modal.count(), 0)
+  assert.equal(
+    (
+      await worker.evaluate(
+        async k => (await chrome.storage.session.get(k))[k],
+        scope
+      )
+    ).phase,
+    'review'
+  )
+  console.log(
+    'Above threshold, unchecked waits for approval despite cached credential'
+  )
+  await home()
+  await worker.evaluate(k => chrome.storage.session.remove(k), scope)
+  await shortcut.click()
+  await magic.locator('textarea').fill(recipient)
+  await magic.getByPlaceholder('0.00').fill('0.051')
+  await compare.click()
+  await automatic.waitFor()
+  assert.equal(await automatic.isChecked(), false)
+  await automatic.check()
+  let repriced = false
+  await page.route(/\/simple\/price/, route => {
+    repriced = true
+    return route.fulfill({
+      json: { 'usd-coin': { usd: 1 } },
+    })
+  })
+  await magic.getByText('Sign and pay', { exact: true }).click()
+  await page.getByText(/Automatic signing stopped/).waitFor()
+  assert.ok(repriced)
+  assert.equal(
+    (
+      await worker.evaluate(
+        async k => (await chrome.storage.session.get(k))[k],
+        scope
+      )
+    ).phase,
+    'review'
+  )
+  console.log(
+    'Cached prompt, rebuilt payload and missing-price stop before signing OK'
+  )
   assert.deepEqual(errors, [])
 } catch (error) {
   console.error(
