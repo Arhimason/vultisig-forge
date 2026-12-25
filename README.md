@@ -35,11 +35,11 @@ If the button only appears after clicking the extension icon, check **Site acces
 You can also open **Magic** next to **Swap** in the wallet. This works for QR-only invoices too. When Magic detects a single invoice, it fills in the details and starts comparing routes. Check the network, token, recipient and amount against the invoice. Keep the payment page visible until signing.
 
 1. **Choose a goal.** Use **Pay an address** for a transfer without a memo or tag. Use **Top up my wallet** to set a target balance on your own address. For manual entry, add the destination asset and its network coin to Wallet first.
-2. **Choose funding sources.** Under **Allowed sources**, exclude any assets you want to keep. **Quick** checks for a direct transfer and considers up to two swap sources. **Extended** can combine several assets or swap through the network coin.
+2. **Choose funding sources.** Under **Allowed sources**, exclude any assets you want to keep. **Quick** checks for a direct transfer and considers up to two swap sources. **Extended** can combine up to three assets or swap through the network coin. If Quick cannot complete the route, **Try Extended search** keeps your payment details, buffer and source choices.
 3. **Compare routes.** Review the estimated cost and any gas top-up. The default buffer is 0.5% of the shortfall. In the example above, Magic aims to acquire 60.30 USDT to cover the missing 60. Any excess stays in your wallet.
 4. **Start the route.** Keep Magic open while it tracks each step. Open **Route details** to see fees and transaction hashes.
 
-**Smart gas** uses your existing balances first. If a network needs gas, Magic compares live top-up quotes and checks whether the rest of the route still fits. A gas swap can fund either the source network or the final transfer. When this vault has at least three confirmed sends or swaps with fees on that network in the last 30 days, Magic uses their median fee and frequency to compare offers. History stays local. It cannot trigger a top-up on its own.
+**Smart gas** uses your existing balances first. If a network needs gas, Magic compares live top-up quotes and checks whether the rest of the route still fits. A gas swap can fund either the source network or the final transfer. When a gas top-up would leave too little for the invoice, Magic can reprice the buffered payment first and request a smaller gas quote with the remaining funds. When this vault has at least three confirmed sends or swaps with fees on that network in the last 30 days, Magic uses their median fee and frequency to compare offers. History stays local. It cannot trigger a top-up on its own.
 
 Open **Gas reserves** to see what each network needs for swaps and the final transfer, plus the estimated balance left after the route. On Solana, Magic keeps one wallet minimum and estimates each swap from its instructions where available. Complex operations retain room for account creation. On BSC, estimates can include token approvals and allowance resets. Unused gas stays in your wallet.
 
@@ -90,6 +90,7 @@ To compare two Magic attempts, clear the log, reload the payment page and try ag
 | `quote amount-too-small` | The amount was below a provider minimum. Magic may still find another size. |
 | `quote providers-failed` | No provider returned a usable quote for this attempt. |
 | `quote unsupported-pair` or `trading-halted` | The pair was unsupported or trading was paused. |
+| `route quote-stale` or `magic.prepare quote-stale` | A quote expired or no longer matches the planned input. Recalculate the route before starting. |
 | `route no-route` | No complete route was found within the search limits. Check allowed sources and try Extended. |
 | `rive.webgl2 context-lost` then `rive.canvas ok` | The graphics context was lost and the fallback loaded. |
 

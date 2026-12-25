@@ -378,10 +378,10 @@ index 2054e2e..e9ace34 100644
                <ReviewTerms
                  terms={terms}
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index 228a08a..20d1ecb 100644
+index 05c3661..0b01284 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
-@@ -8,6 +8,7 @@ import { getColor } from '@lib/ui/theme/getters'
+@@ -9,6 +9,7 @@ import { getColor } from '@lib/ui/theme/getters'
  import { Chain } from '@vultisig/core-chain/Chain'
  import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
  import { areEqualCoins } from '@vultisig/core-chain/coin/Coin'
@@ -389,7 +389,7 @@ index 228a08a..20d1ecb 100644
  import { toKeysignLibType } from '@vultisig/core-mpc/types/utils/libType'
  import { getVaultId } from '@vultisig/core-mpc/vault/Vault'
  import { useEffect, useEffectEvent, useRef, useState } from 'react'
-@@ -16,8 +17,12 @@ import styled, { keyframes } from 'styled-components'
+@@ -17,8 +18,12 @@ import styled, { keyframes } from 'styled-components'
  
  import { useCoinPricesQuery } from '../../../chain/coin/price/queries/useCoinPricesQuery'
  import { useAssertWalletCore } from '../../../chain/providers/WalletCoreProvider'
@@ -402,7 +402,7 @@ index 228a08a..20d1ecb 100644
  import { SendCoinInput } from '../../send/components/SendCoinInput'
  import { SendInputContainer } from '../../send/components/SendInputContainer'
  import {
-@@ -28,8 +33,18 @@ import { InternalSendFormFieldsStateProvider } from '../../send/state/formFields
+@@ -29,8 +34,18 @@ import { InternalSendFormFieldsStateProvider } from '../../send/state/formFields
  import {
    useCurrentVault,
    useCurrentVaultNullablePublicKey,
@@ -421,7 +421,7 @@ index 228a08a..20d1ecb 100644
  import { useMagicCopy } from './copy'
  import { GasDetails } from './GasDetails'
  import {
-@@ -38,6 +53,7 @@ import { Review, ReviewInput } from './Review'
+@@ -49,6 +64,7 @@ import { Review, ReviewInput } from './Review'
  import { invoiceCurrent, scanInvoice } from './scanInvoice'
  import { changePending, Goal, Leg, Pending, readPending } from './session'
  import { track } from './track'
@@ -429,7 +429,7 @@ index 228a08a..20d1ecb 100644
  
  type Result = Awaited<ReturnType<typeof search>>
  
-@@ -53,7 +69,7 @@ export function Magic() {
+@@ -64,7 +80,7 @@ export function Magic() {
    )
    const prices = useCoinPricesQuery({ coins, fiatCurrency: 'usd' })
    const [review, setReview] =
@@ -438,7 +438,7 @@ index 228a08a..20d1ecb 100644
    const [pending, setPending] = useState<Pending>()
    const [loaded, setLoaded] = useState(false)
    const [goal, setGoal] = useState<Goal>({
-@@ -83,6 +99,28 @@ export function Magic() {
+@@ -95,6 +111,28 @@ export function Magic() {
    const plan = result?.plans[selected]
    const next = plan?.steps[0]
    const waiting = pending?.phase === 'waiting' && !error
@@ -467,7 +467,7 @@ index 228a08a..20d1ecb 100644
    const credit = pending?.leg?.credit
    const creditCoin = coins.find(a => key(a) === credit?.asset)
    useEffect(() => {
-@@ -145,6 +183,8 @@ export function Magic() {
+@@ -157,6 +195,8 @@ export function Magic() {
      auto.current = false
    }
    function edit(change: Partial<Goal>) {
@@ -476,7 +476,7 @@ index 228a08a..20d1ecb 100644
      touch()
      const manual =
        'address' in change ||
-@@ -168,16 +208,20 @@ export function Magic() {
+@@ -180,16 +220,20 @@ export function Magic() {
      update(entry)
    }
    function fail() {
@@ -491,13 +491,13 @@ index 228a08a..20d1ecb 100644
      await save(pending)
      if (pending?.phase === 'done') edit({ value: '', address: '' })
    }
-   async function run(resume?: Pending) {
+   async function run(resume?: Pending, deep = goal.deep) {
      if (!target || !amount || busy) return
 +    if (!resume) setOptIn(v => (v === false ? false : undefined))
      const task = new AbortController()
      controller.current = task
      setError('')
-@@ -341,10 +385,58 @@ export function Magic() {
+@@ -351,10 +395,58 @@ export function Magic() {
      const entry = { ...base, phase: 'review' as const, leg }
      task.signal.throwIfAborted()
      await save(prev, entry)
@@ -557,7 +557,7 @@ index 228a08a..20d1ecb 100644
      const task = new AbortController()
      controller.current = task
      setBusy(true)
-@@ -415,7 +507,7 @@ export function Magic() {
+@@ -425,7 +517,7 @@ export function Magic() {
      return () => task.abort()
    }, [pending, creditCoin, c.session, scope])
  
@@ -566,7 +566,7 @@ index 228a08a..20d1ecb 100644
      return (
        <Review
          {...review}
-@@ -424,6 +516,8 @@ export function Magic() {
+@@ -434,6 +526,8 @@ export function Magic() {
          update={update}
          fail={fail}
          close={() => {
@@ -575,7 +575,7 @@ index 228a08a..20d1ecb 100644
            setReview(undefined)
            if (!review.entry.history.length) void save(review.entry).catch(fail)
          }}
-@@ -641,7 +735,13 @@ export function Magic() {
+@@ -651,7 +745,13 @@ export function Magic() {
                  </section>
                  {!!pending.history.length && <Receipt entry={pending} />}
                  {(pending.phase === 'review' || pending.phase === 'replan') && (
@@ -590,7 +590,7 @@ index 228a08a..20d1ecb 100644
                      {c.retry}
                    </Button>
                  )}
-@@ -707,7 +807,10 @@ export function Magic() {
+@@ -730,7 +830,10 @@ export function Magic() {
                            {c.cost}
                            <select
                              value={selected}
@@ -602,7 +602,7 @@ index 228a08a..20d1ecb 100644
                            >
                              {result.plans.map((p, i) => (
                                <option key={i} value={i}>
-@@ -757,14 +860,45 @@ export function Magic() {
+@@ -796,14 +899,45 @@ export function Magic() {
                        </section>
                        {(next || goal.pay) && (
                          <>

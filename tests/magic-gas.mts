@@ -1,0 +1,346 @@
+// End-to-end planning only. All HTTP, including prices, RPC and swap quotes,
+// terminates in the disposable browser. Never open a signing prompt.
+import {
+  PublicKey,
+  SystemProgram,
+  TransactionMessage,
+  VersionedTransaction,
+} from '@solana/web3.js'
+import { initWasm } from '@trustwallet/wallet-core'
+import { chainFeeCoin } from '@vultisig/core-chain/coin/chainFeeCoin'
+import { knownTokens } from '@vultisig/core-chain/coin/knownTokens'
+import { getChainAddress } from '@vultisig/core-chain/publicKey/address/getChainAddress'
+import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
+import { chromium } from 'playwright'
+import {
+  decodeFunctionData,
+  encodeAbiParameters,
+  parseAbi,
+  parseAbiParameters,
+  toHex,
+} from 'viem'
+
+import { createSeededVault } from './clients/extension/tests/e2e/helpers/seeded-vault.ts'
+
+// An empty BSC account, including ERC-20 balances read via Multicall3.
+const abi = parseAbi([
+  'function aggregate3((address target, bool allowFailure, bytes callData)[] calls) payable returns ((bool success,bytes returnData)[])',
+])
+const bscRead = (data: `0x${string}`) => {
+  const zero = toHex(0n, { size: 32 })
+  if (!data?.startsWith('0x82ad56cb')) return zero
+  const {
+    args: [calls],
+  } = decodeFunctionData({ abi, data })
+  return encodeAbiParameters(parseAbiParameters('(bool,bytes)[]'), [
+    calls.map(() => [true, zero] as const),
+  ])
+}
+process.env.TMPDIR = '/tmp'
+const dir = resolve(process.argv[2])
+const context = await chromium.launchPersistentContext('', {
+  channel: 'chromium',
+  headless: true,
+  locale: 'en-US',
+  args: [
+    '--disable-extensions-except=' + dir,
+    '--load-extension=' + dir,
+    '--no-first-run',
+  ],
+  viewport: { width: 375, height: 760 },
+})
+const page = await context.newPage()
+page.setDefaultTimeout(15000)
+const errors: string[] = []
+page.on('pageerror', e => errors.push(e.message))
+const magic = page.getByTestId('magic')
+try {
+  const worker =
+    context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'))
+  const url = new URL('index.html', worker.url()).href
+  await context.route(/^https?:/, route => route.abort())
+  await page.goto(url)
+  await page.waitForFunction(() => document.body.innerText.trim().length > 5)
+  const version = await page.evaluate(
+    () => chrome.runtime.getManifest().version
+  )
+  const { vault, vaultId } = await createSeededVault({ name: 'Gas test' })
+  const walletCore = await initWasm()
+  const chainAddress = (
+    chain: typeof chainFeeCoin.BSC.chain | typeof chainFeeCoin.Solana.chain
+  ) =>
+    getChainAddress({
+      chain,
+      walletCore,
+      hexChainCode: vault.hexChainCode,
+      publicKeys: vault.publicKeys,
+    })
+  const address = chainAddress(chainFeeCoin.BSC.chain)
+  const sol = chainAddress(chainFeeCoin.Solana.chain)
+  const token = knownTokens.BSC.find(c => c.ticker === 'USDT')!
+  const coins = [
+    { ...chainFeeCoin.Solana, address: sol },
+    { ...chainFeeCoin.BSC, address },
+    { ...token, address },
+  ]
+  await worker.evaluate(data => chrome.storage.local.set(data), {
+    currentVaultId: vaultId,
+    hasFinishedOnboarding: true,
+    latestInstalledVersion: version,
+    latestMigration: 'removeDuplicateCoins',
+    vaults: [
+      {
+        ...vault,
+        lastPasswordVerificationTime: Date.now(),
+        signers: [...vault.signers, 'Server-0000000000000001'],
+      },
+    ],
+    vaultsCoins: { [vaultId]: coins },
+  })
+  await page.addLocatorHandler(
+    page.getByText('Not now', { exact: true }),
+    async () => {
+      await page.getByText('Not now', { exact: true }).click()
+    }
+  )
+  const fromPubkey = new PublicKey(sol)
+  const toPubkey = new PublicKey(new Uint8Array(32).fill(2))
+  let scenario: 'normal' | 'costly' | 'unavailable' | 'tight' = 'normal'
+  let requests = 0
+  let sent = false
+  await page.route(/^https?:/, async route => {
+    const q = route.request()
+    const { pathname, searchParams } = new URL(q.url())
+    const json = (data: unknown) => route.fulfill({ json: data })
+    if (pathname.includes('/simple/token_price/'))
+      return json({ [token.id!.toLowerCase()]: { usd: 1 } })
+    if (pathname.endsWith('/simple/price'))
+      return json({
+        solana: { usd: 60 },
+        binancecoin: { usd: 500 },
+        tether: { usd: 1 },
+      })
+    if (
+      pathname.endsWith('/v1/quote') &&
+      searchParams.get('fromToken') === 'SOL'
+    ) {
+      requests++
+      const n = BigInt(searchParams.get('fromAmount')!)
+      const gas = searchParams.get('toToken') === 'BNB'
+      if (
+        (scenario === 'unavailable' && !gas) ||
+        (scenario === 'tight' && gas && n < 2000000n)
+      )
+        return route.fulfill({
+          status: 400,
+          json: { code: 1002, message: 'No available quote' },
+        })
+      const value = n * 60n * 10n ** 9n
+      const output = gas
+        ? (value * (scenario === 'costly' ? 15n : 97n)) / 50000n
+        : (value * 998n) / 1000n
+      const message = new TransactionMessage({
+        payerKey: fromPubkey,
+        recentBlockhash: toPubkey.toBase58(),
+        instructions: [
+          SystemProgram.transfer({ fromPubkey, toPubkey, lamports: n }),
+        ],
+      }).compileToV0Message()
+      const data = Buffer.from(
+        new VersionedTransaction(message).serialize()
+      ).toString('base64')
+      return json({
+        transactionRequest: { data },
+        estimate: {
+          toAmount: String(output),
+          gasCosts: [{ amount: '5000' }],
+          feeCosts: [
+            {
+              amount: '0',
+              token: {
+                address: '11111111111111111111111111111111',
+                decimals: 9,
+                chainId: 1151111081099710,
+              },
+            },
+          ],
+        },
+      })
+    }
+    if (q.method() === 'POST') {
+      const rpc = q.postDataJSON()
+      const answer = ({
+        method,
+        id,
+        params,
+      }: {
+        method: string
+        id: string
+        params?: { data: `0x${string}` }[]
+      }) => {
+        if (/^eth_send|^sendTransaction/.test(method)) sent = true
+        const answers: Record<string, unknown> = {
+          getBalance: {
+            context: { slot: 1 },
+            value: scenario === 'tight' ? 121666667 : 128333333,
+          },
+          getTokenAccountsByOwner: { context: { slot: 1 }, value: [] },
+          eth_getBalance: '0x0',
+          eth_getTransactionCount: '0x0',
+          eth_gasPrice: '0x2faf080',
+          eth_estimateGas: '0x1d4c0',
+          eth_chainId: '0x38',
+        }
+        const result =
+          method === 'eth_call'
+            ? bscRead(params![0].data)
+            : (answers[method] ?? null)
+        return { id, jsonrpc: '2.0', result }
+      }
+      if (Array.isArray(rpc) && rpc[0]?.method) return json(rpc.map(answer))
+      if (rpc?.method) return json(answer(rpc))
+    }
+    return route.abort()
+  })
+  await page.reload()
+  const shortcut = page.getByTestId('vault-action-magic')
+  await shortcut.waitFor()
+  const tab = await context.newPage()
+  const recipient = '0x74aab10000000000000000000000000000000001'
+  await tab.route('https://invoice.test/**', r =>
+    r.fulfill({
+      contentType: 'text/html',
+      body:
+        '<section>Invoice. Send exactly 7.000001 USDT. Network: BSC. <p>' +
+        recipient +
+        '</p></section>',
+    })
+  )
+  await tab.goto('https://invoice.test/pay')
+  await tab.bringToFront()
+  await shortcut.evaluate(b => b.click())
+  await magic.getByTestId('magic-invoice').waitFor()
+  const auto = magic.locator('#magic-auto-sign')
+  await auto.waitFor()
+  const outcomes = (stage: string) =>
+    worker.evaluate(async name => {
+      const { forgeDiagnostics } =
+        await chrome.storage.session.get('forgeDiagnostics')
+      return forgeDiagnostics
+        .filter((e: { stage: string }) => e.stage === name)
+        .map((e: { result: string }) => e.result)
+    }, stage)
+  assert.equal(await magic.getByPlaceholder('0.00').inputValue(), '7.000001')
+  assert.equal(await magic.locator('textarea').inputValue(), recipient)
+  assert.equal(await auto.isChecked(), true)
+  assert.equal(await magic.getByRole('alert').count(), 0)
+  assert.ok(requests > 0 && requests <= 8)
+  const details = magic.getByTestId('magic-gas')
+  const start = magic.getByText('Start route', { exact: true })
+  const recalculate = magic.getByText('Recalculate', { exact: true })
+  const invoice = magic.getByTestId('magic-invoice')
+  assert.match(
+    await magic.locator('li').first().innerText(),
+    /Gas top-up.*\$0\.05/
+  )
+  await details.locator('summary').click()
+  assert.match(await details.innerText(), /Wallet minimum · 0\.00089088 SOL/)
+  assert.match(await details.innerText(), /Swap reserve · 0\.00001 SOL/)
+  assert.ok(await magic.evaluate(el => el.scrollWidth <= el.clientWidth))
+
+  // A disproportionate exchange loss disables automatic signing.
+  requests = 0
+  scenario = 'costly'
+  await recalculate.click()
+  await magic.getByText(/Expensive top-up/).waitFor()
+  assert.equal(await auto.isChecked(), false)
+  assert.equal(await auto.isDisabled(), true)
+  assert.match(await magic.getByRole('alert').innerText(), /Expensive top-up/)
+  assert.ok(requests > 0 && requests <= 8)
+
+  // Keep an explicit signing opt-out and a non-default buffer across a failed
+  // quick search and the one-click switch to extended search.
+  scenario = 'normal'
+  await recalculate.click()
+  await magic.locator('#magic-auto-sign:enabled').waitFor()
+  await auto.uncheck()
+  const buffer = magic.locator('label.buffer select')
+  await buffer.selectOption('100')
+  await magic.getByText('Allowed sources', { exact: true }).click()
+  const bnb = magic
+    .locator('label.source')
+    .filter({ hasText: 'BNB' })
+    .getByRole('checkbox')
+  await bnb.uncheck()
+  requests = 0
+  scenario = 'unavailable'
+  await magic.getByText('Compare routes', { exact: true }).click()
+  const expand = magic.getByText('Try Extended search', { exact: true })
+  await expand.waitFor()
+  assert.equal(await start.count(), 0)
+  assert.match(await magic.innerText(), /Gas shortfall for this transfer.*BNB/)
+  assert.ok(requests > 0 && requests <= 8)
+  assert.ok(await magic.evaluate(el => el.scrollWidth <= el.clientWidth))
+
+  // $7.30 in SOL. The $0.12 minimum excludes the micro probes, and $0.30
+  // would crowd out the buffered invoice. Require a newly sized gas quote.
+  requests = 0
+  scenario = 'tight'
+  await expand.click()
+  await start.waitFor()
+  assert.ok(requests > 0 && requests <= 30)
+  assert.equal(
+    await magic
+      .getByRole('button', { name: 'Extended', exact: true })
+      .getAttribute('aria-pressed'),
+    'true'
+  )
+  assert.equal(await buffer.inputValue(), '100')
+  assert.equal(await bnb.isChecked(), false)
+  assert.equal(await magic.getByPlaceholder('0.00').inputValue(), '7.000001')
+  assert.equal(await magic.locator('textarea').inputValue(), recipient)
+  assert.match(await invoice.innerText(), /invoice\.test/)
+  assert.equal(await auto.isEnabled(), true)
+  assert.equal(await auto.isChecked(), false)
+  assert.match(
+    await magic.locator('li').first().innerText(),
+    /Gas top-up.*\$0\.1[2-9]/
+  )
+  assert.equal(await magic.getByRole('alert').count(), 0)
+  assert.ok(await magic.evaluate(el => el.scrollWidth <= el.clientWidth))
+  // Let the quote expire while the invoice itself remains unchanged.
+  // Starting a stale route must leave no pending step or signing prompt.
+  await page.clock.setFixedTime(new Date(Date.now() + 6 * 60000))
+  await tab.bringToFront()
+  await start.evaluate(button => button.click())
+  await magic.getByText('Details changed. Recalculate the route.').waitFor()
+  await page.waitForFunction(async () =>
+    (
+      await chrome.storage.session.get('forgeDiagnostics')
+    ).forgeDiagnostics.some(
+      (e: { stage: string; result: string }) =>
+        e.stage === 'magic.prepare' && e.result === 'quote-stale'
+    )
+  )
+  const scope = 'forge.magic.' + vaultId
+  assert.deepEqual(
+    await worker.evaluate(key => chrome.storage.session.get(key), scope),
+    {}
+  )
+  assert.equal(await start.count(), 0)
+  assert.deepEqual(await outcomes('magic.search'), [
+    'automatic',
+    'manual',
+    'manual',
+    'manual',
+    'manual',
+  ])
+  assert.equal(sent, false)
+  assert.deepEqual(errors, [])
+  console.log(
+    'Magic gas, fee warning, tight invoice, Extended retry and quote expiry OK'
+  )
+} finally {
+  await context.close()
+}

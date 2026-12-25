@@ -3,12 +3,14 @@ import test from 'node:test'
 import {
   display,
   expensiveGas,
+  hasCurrentQuotes,
   matchesPayment,
   parseAmount,
   planPayment,
   stepReserve,
   topUpCost,
   type Asset,
+  type Step,
 } from './core/ui/vault/swap/magic/plan.ts'
 import { settle, totals, type Leg } from './core/ui/vault/swap/magic/session.ts'
 
@@ -85,6 +87,30 @@ test('no unnecessary swaps or buffer on existing funds', async () => {
   assert.deepEqual((await search([target], rate, 0n))[0].steps, [])
   target.balance += 10n
   assert.equal((await search([target]))[0].steps.length, 0)
+})
+test('the whole route needs live quotes with matching inputs before the gas purchase', () => {
+  const sol = coin('Solana', 12000n)
+  const fee = coin('BSC', 0n)
+  const target = coin('BSC', 0n, 'USDT')
+  const leg = (to: Asset, input: bigint, expiresAt: number): Step => ({
+    from: sol,
+    to,
+    input,
+    output: input,
+    kind: to === fee ? 'gas' : 'swap',
+    provider: 'fixture',
+    quote: { requestedAmount: input, expiresAt } as Step['quote'],
+  })
+  const gas = leg(fee, 11n, 300)
+  const payment = leg(target, 10050n, 200)
+  assert.ok(hasCurrentQuotes([], 400))
+  assert.ok(hasCurrentQuotes([gas, payment], 199))
+  assert.equal(hasCurrentQuotes([gas, payment], 200), false)
+  assert.equal(hasCurrentQuotes([{ ...gas, input: 12n }, payment], 100), false)
+  assert.equal(
+    hasCurrentQuotes([gas, { ...payment, quote: undefined }], 100),
+    false
+  )
 })
 test('buy gas on the payment chain before spending the same donor', async () => {
   const [plan] = await search([
@@ -227,7 +253,10 @@ test('extended search can skip two small stablecoins to fill three useful slots'
   for (const { steps } of plans) {
     assert.equal(steps.length, 3)
     assert.deepEqual(new Set(steps.map(s => s.from)), new Set(large))
-    assert.equal(steps.reduce((sum, step) => sum + step.output, 0n), 10061n)
+    assert.equal(
+      steps.reduce((sum, step) => sum + step.output, 0n),
+      10061n
+    )
     assert.ok(steps.every(s => s.input + stepReserve(s) <= s.from.balance))
   }
   large[2].excluded = true
@@ -722,7 +751,10 @@ test('size gas around a buffered invoice with a bridge minimum and fixed fees', 
           })
           const context = [minimum, sendGas, margin, deep].join('/')
           assert.equal(sources.length, quotes.size, context)
-          assert.ok(sources.every(a => a === sol), context)
+          assert.ok(
+            sources.every(a => a === sol),
+            context
+          )
           assert.ok(quotes.size <= (deep ? 30 : 8), context)
           assert.equal(plans.length > 0, margin >= 0n, context)
           for (const { steps } of plans) {

@@ -824,10 +824,10 @@ index cb07912..ff7c36d 100644
          toCoin?: CoinKey
          fromAmount?: bigint
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index e9c5df7..228a08a 100644
+index a7b3f27..05c3661 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
-@@ -17,6 +17,7 @@ import styled, { keyframes } from 'styled-components'
+@@ -18,6 +18,7 @@ import styled, { keyframes } from 'styled-components'
  import { useCoinPricesQuery } from '../../../chain/coin/price/queries/useCoinPricesQuery'
  import { useAssertWalletCore } from '../../../chain/providers/WalletCoreProvider'
  import { getSendFeeEstimateWithTronMemo } from '../../../mpc/keysign/fee/tronMemoFee'
@@ -835,7 +835,7 @@ index e9c5df7..228a08a 100644
  import { SendCoinInput } from '../../send/components/SendCoinInput'
  import { SendInputContainer } from '../../send/components/SendInputContainer'
  import {
-@@ -34,6 +35,7 @@ import { Asset, display, key, parseAmount, usd } from './plan'
+@@ -45,6 +46,7 @@ import {
  import { deadline, readBalance, search } from './portfolio'
  import { label, money, Receipt } from './Receipt'
  import { Review, ReviewInput } from './Review'
@@ -843,7 +843,7 @@ index e9c5df7..228a08a 100644
  import { changePending, Goal, Leg, Pending, readPending } from './session'
  import { track } from './track'
  
-@@ -41,6 +43,7 @@ type Result = Awaited<ReturnType<typeof search>>
+@@ -52,6 +54,7 @@ type Result = Awaited<ReturnType<typeof search>>
  
  export function Magic() {
    const c = useMagicCopy()
@@ -851,7 +851,7 @@ index e9c5df7..228a08a 100644
    const { t } = useTranslation()
    const vault = useCurrentVault()
    const walletCore = useAssertWalletCore()
-@@ -105,8 +108,50 @@ export function Magic() {
+@@ -117,8 +120,50 @@ export function Magic() {
      }
    }, [scope, c.error])
  
@@ -903,7 +903,7 @@ index e9c5df7..228a08a 100644
      setResult(undefined)
      setError('')
      select(0)
-@@ -127,6 +172,7 @@ export function Magic() {
+@@ -139,6 +184,7 @@ export function Magic() {
      setError(c.session)
    }
    async function clear() {
@@ -911,7 +911,7 @@ index e9c5df7..228a08a 100644
      await save(pending)
      if (pending?.phase === 'done') edit({ value: '', address: '' })
    }
-@@ -207,12 +253,23 @@ export function Magic() {
+@@ -221,12 +267,23 @@ export function Magic() {
      }
    }
  
@@ -935,7 +935,7 @@ index e9c5df7..228a08a 100644
      const step = value.plans[index].steps[0]
      const { dest, fee, sendGas, assets } = value
      const history = prev?.history ?? []
-@@ -363,6 +420,7 @@ export function Magic() {
+@@ -373,6 +430,7 @@ export function Magic() {
        <Review
          {...review}
          scope={scope}
@@ -943,7 +943,7 @@ index e9c5df7..228a08a 100644
          update={update}
          fail={fail}
          close={() => {
-@@ -376,7 +434,12 @@ export function Magic() {
+@@ -386,7 +444,12 @@ export function Magic() {
      <PageContent scrollable data-testid="magic">
        <Body>
          {loaded && !pending && (
@@ -957,7 +957,7 @@ index e9c5df7..228a08a 100644
              <div className="mode">
                {[true, false].map(pay => (
                  <button
-@@ -494,7 +557,15 @@ export function Magic() {
+@@ -504,7 +567,15 @@ export function Magic() {
              </details>
            </fieldset>
          )}
@@ -974,6 +974,18 @@ index e9c5df7..228a08a 100644
          {pending && !busy ? (
            <>
              {pending.phase === 'done' ? (
+@@ -743,7 +814,10 @@ export function Magic() {
+               <Button
+                 kind={result ? 'secondary' : 'primary'}
+                 disabled={!amount || !target || (goal.pay && !address)}
+-                onClick={() => void run()}
++                onClick={() => {
++                  touch()
++                  void run()
++                }}
+               >
+                 {result ? c.retry : c.find}
+               </Button>
 diff --git a/core/ui/vault/swap/magic/Review.tsx b/core/ui/vault/swap/magic/Review.tsx
 index c34ca54..3616c4d 100644
 --- a/core/ui/vault/swap/magic/Review.tsx

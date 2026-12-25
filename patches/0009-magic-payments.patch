@@ -326,10 +326,10 @@ index 1d3ffd6..edd6555 100644
        />
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
 new file mode 100644
-index 0000000..6cbf1e1
+index 0000000..a7b3f27
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/Magic.tsx
-@@ -0,0 +1,1001 @@
+@@ -0,0 +1,1014 @@
 +import { useTransactionRecordsQuery } from '@core/ui/storage/transactionHistory'
 +import { Button } from '@lib/ui/buttons/Button'
 +import { borderRadius } from '@lib/ui/css/borderRadius'
@@ -368,6 +368,7 @@ index 0000000..6cbf1e1
 +  Asset,
 +  display,
 +  expensiveGas,
++  hasCurrentQuotes,
 +  key,
 +  parseAmount,
 +  topUpCost,
@@ -473,7 +474,7 @@ index 0000000..6cbf1e1
 +    await save(pending)
 +    if (pending?.phase === 'done') edit({ value: '', address: '' })
 +  }
-+  async function run(resume?: Pending) {
++  async function run(resume?: Pending, deep = goal.deep) {
 +    if (!target || !amount || busy) return
 +    const task = new AbortController()
 +    controller.current = task
@@ -501,6 +502,7 @@ index 0000000..6cbf1e1
 +      }
 +      const value = await search({
 +        ...goal,
++        deep,
 +        coins,
 +        target,
 +        amount,
@@ -540,7 +542,7 @@ index 0000000..6cbf1e1
 +        return
 +      }
 +      if (!value.plans.length) {
-+        setError(c.none)
++        setError(value.stale ? c.changed : c.none)
 +        return
 +      }
 +      await prepare(value, 0, task, resume)
@@ -571,12 +573,8 @@ index 0000000..6cbf1e1
 +    const gas = assets.find(a => a.chain === from.chain && !a.id)
 +    if (!gas) throw Error()
 +    if (step) {
-+      if (
-+        !step.quote ||
-+        step.quote.requestedAmount !== step.input ||
-+        step.quote.expiresAt <= Date.now() ||
-+        history.length >= 12
-+      ) {
++      if (!hasCurrentQuotes(value.plans[index].steps) || history.length >= 12) {
++        setResult(undefined)
 +        setError(c.changed)
 +        return
 +      }
@@ -963,16 +961,29 @@ index 0000000..6cbf1e1
 +                    {c.held} · {display(result.dest, result.dest.balance)}{' '}
 +                    {label(result.dest)}
 +                  </small>
-+                  {!plan && result.sendGas > 0n && (
++                  {!plan && result.sendGas > result.fee.balance && (
 +                    <small>
-+                      {c.fee} · {display(result.fee, result.sendGas)}{' '}
-+                      {result.fee.ticker}
++                      {c.gasShort} ·{' '}
++                      {display(result.fee, result.sendGas - result.fee.balance)}{' '}
++                      {label(result.fee)}
 +                    </small>
 +                  )}
 +                  {result.missing > 0 && <small>{c.missing}</small>}
 +                  {result.partial && <small>{c.partial}</small>}
 +                  {!plan ? (
-+                    <p role="alert">{c.none}</p>
++                    <>
++                      <p role="alert">{result.stale ? c.changed : c.none}</p>
++                      {!goal.deep && !result.stale && (
++                        <Button
++                          onClick={() => {
++                            edit({ deep: true })
++                            void run(undefined, true)
++                          }}
++                        >
++                          {c.expand}
++                        </Button>
++                      )}
++                    </>
 +                  ) : (
 +                    <>
 +                      {result.plans.length > 1 && (
@@ -1003,6 +1014,8 @@ index 0000000..6cbf1e1
 +                            <li key={i}>
 +                              <small>
 +                                {c[s.kind]} · {s.provider}
++                                {s.kind === 'gas' &&
++                                  ' · ' + money(usd(s.from, s.input))}
 +                              </small>
 +                              <b>
 +                                {display(s.from, s.input)} {label(s.from)}
@@ -1642,10 +1655,10 @@ index 0000000..c34ca54
 +}
 diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
 new file mode 100644
-index 0000000..e43a6ea
+index 0000000..3c46c88
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/copy.ts
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,150 @@
 +import { useTranslation } from 'react-i18next'
 +
 +const en = {
@@ -1667,6 +1680,8 @@ index 0000000..e43a6ea
 +  search: 'Checking balances and quotes',
 +  cancel: 'Cancel',
 +  retry: 'Recalculate',
++  expand: 'Try Extended search',
++  gasShort: 'Gas shortfall for this transfer',
 +  error: 'Could not refresh balances or fees. Check your connection and retry.',
 +  missing: 'Some balances are unavailable. Those assets were skipped.',
 +  none: 'No complete route. Check balances, gas, prices and minimum swap sizes, or try other sources.',
@@ -1737,6 +1752,8 @@ index 0000000..e43a6ea
 +  search: 'Проверяю балансы и котировки',
 +  cancel: 'Отменить',
 +  retry: 'Пересчитать',
++  expand: 'Расширить поиск',
++  gasShort: 'Не хватает газа для перевода',
 +  error:
 +    'Не удалось обновить баланс или комиссии. Проверьте подключение и повторите.',
 +  missing: 'Часть балансов недоступна. Эти активы пропущены.',
@@ -1794,10 +1811,10 @@ index 0000000..e43a6ea
 +  useTranslation().i18n.language?.startsWith('ru') ? ru : en
 diff --git a/core/ui/vault/swap/magic/plan.ts b/core/ui/vault/swap/magic/plan.ts
 new file mode 100644
-index 0000000..f7d5fe0
+index 0000000..ffad6eb
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/plan.ts
-@@ -0,0 +1,542 @@
+@@ -0,0 +1,553 @@
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +import type { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
 +
@@ -1832,6 +1849,14 @@ index 0000000..f7d5fe0
 +  Step,
 +  'output' | 'provider' | 'quote' | 'reserve' | 'networkFee' | 'nativeExtra'
 +> | null>
++// A slower competing quote can outlive an earlier one. Check the entire
++// route at display time and again before committing to its first step.
++export const hasCurrentQuotes = (steps: Step[], now = Date.now()) =>
++  steps.every(
++    ({ quote, input }) =>
++      quote?.requestedAmount === input && quote.expiresAt > now
++  )
++
 +export const stepReserve = (step: Step) => step.reserve ?? step.from.gas
 +export type GasBalance = {
 +  coin: Asset
@@ -2176,7 +2201,10 @@ index 0000000..f7d5fe0
 +      cost: cost(steps) + usd(fee, transfer),
 +    }
 +  }
-+  if (free(target, starts[0]) >= 0n) return [finish(starts[0])]
++  if (free(target, starts[0]) >= 0n) {
++    const active = starts.find(path => hasCurrentQuotes(path))
++    return [finish(active ?? starts[0])]
++  }
 +  if (!target.price) return []
 +  async function extend(path: Step[], from: Asset) {
 +    const gas = native(from)!
@@ -2342,10 +2370,10 @@ index 0000000..f7d5fe0
 +  payload.toAddress === expected.address
 diff --git a/core/ui/vault/swap/magic/portfolio.ts b/core/ui/vault/swap/magic/portfolio.ts
 new file mode 100644
-index 0000000..6095d8e
+index 0000000..660c183
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/portfolio.ts
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,217 @@
 +import type { TransactionRecord } from '@core/ui/transaction-history/core'
 +import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
 +import { getEvmClient } from '@vultisig/core-chain/chains/evm/client'
@@ -2361,7 +2389,7 @@ index 0000000..6095d8e
 +import { getCoinBalanceQueryAmount } from '../../../chain/coin/queries/useBalancesQuery'
 +import { currentProductBrand } from '../../../product/brand'
 +import { buildSwapQuoteInput } from '../queries/buildSwapQuoteInput'
-+import { Asset, key, planPayment } from './plan'
++import { Asset, hasCurrentQuotes, key, planPayment } from './plan'
 +import { recentGas, swapBudget } from './reserve'
 +
 +export const readBalance = (coin: AccountCoin) =>
@@ -2549,9 +2577,11 @@ index 0000000..6095d8e
 +      }
 +    },
 +  })
++  const current = plans.filter(plan => hasCurrentQuotes(plan.steps))
 +  return {
 +    assets,
-+    plans,
++    plans: current,
++    stale: plans.length > 0 && current.length === 0,
 +    dest,
 +    fee,
 +    sendGas,
