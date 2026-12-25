@@ -18,6 +18,7 @@
 | [0012](0012-forge-updates.patch) | [Уведомление о релизе Forge](0012-forge-updates.md) | Упаковщик Forge |
 | [0013](0013-blockaid-token-value.patch) | [Нулевая сумма нативной монеты для ERC-20 в Blockaid](0013-blockaid-token-value.md) | core-mpc 5.2.0 |
 | [0014](0014-forge-diagnostics.patch) | [Журнал диагностики в настройках](0014-forge-diagnostics.md) | 0009, 0010, 0011 |
+| [0015](0015-vault-setup-fallback.patch) | [Создание хранилища без Rive](0015-vault-setup-fallback.md) | Нет |
 
 ## Границы Magic
 

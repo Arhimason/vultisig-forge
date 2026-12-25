@@ -52,6 +52,8 @@ If Blockaid temporarily fails to scan a step during review, Magic retries the sc
 
 ## Troubleshooting
 
+If the animated device selector cannot load, regular buttons appear after two seconds. You can continue from **Your vault setup** even when the animation is blank.
+
 Open **Settings → Quick settings → Forge diagnostics** after a problem. Click **Refresh** to see new events, **Copy report** to copy the displayed text, or **Clear log** to remove the entries. For example, `blockaid.scan scan-error` means the scan could not finish, while `blockaid.scan risk` means Blockaid returned a warning.
 
 The report shows the extension version and up to 60 recent events across vaults in this browser session. Each event includes the UTC time, network, step, result and elapsed time. Forge leaves out addresses, amounts, transaction hashes, passwords and raw service responses. The log stays in the extension until you clear it, reload the extension or restart the browser. Nothing is sent automatically.

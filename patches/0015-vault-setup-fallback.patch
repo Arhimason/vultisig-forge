@@ -1,0 +1,114 @@
+diff --git a/core/ui/vault/create/setup-vault/DeviceCountPicker.tsx b/core/ui/vault/create/setup-vault/DeviceCountPicker.tsx
+index 724030f..25352b1 100644
+--- a/core/ui/vault/create/setup-vault/DeviceCountPicker.tsx
++++ b/core/ui/vault/create/setup-vault/DeviceCountPicker.tsx
+@@ -1,10 +1,11 @@
+ import { DeviceSelectionTip } from '@core/ui/vault/create/setup-vault/DeviceSelectionTip'
+ import { useDeviceSelectionAnimation } from '@core/ui/vault/create/setup-vault/hooks/useDeviceSelectionAnimation'
++import { getVaultSetupVariant } from '@core/ui/vault/create/setup-vault/vault-setup-overview/getVaultSetupVariant'
+ import { Button } from '@lib/ui/buttons/Button'
+ import { ScreenLayout } from '@lib/ui/layout/ScreenLayout/ScreenLayout'
+ import { VStack } from '@lib/ui/layout/Stack'
+ import { getColor } from '@lib/ui/theme/getters'
+-import { PointerEvent, ReactNode, useRef } from 'react'
++import { PointerEvent, ReactNode, useEffect, useRef, useState } from 'react'
+ import { useTranslation } from 'react-i18next'
+ import styled from 'styled-components'
+ 
+@@ -93,9 +94,21 @@ export const DeviceCountPicker = ({
+   const {
+     RiveComponent,
+     isSelectionReady,
+-    selectedDeviceCount,
++    selectedDeviceCount: animatedIndex,
+     setSelectedDeviceCount,
+   } = useDeviceSelectionAnimation({ initialIndex })
++  // Stop waiting for Rive if the device slider cannot initialize. Keep the
++  // manual choice even if the animation finishes loading afterwards.
++  const [manualIndex, setManualIndex] = useState<number>()
++  useEffect(() => {
++    if (isSelectionReady || manualIndex !== undefined) return
++    const timer = setTimeout(
++      () => setManualIndex(initialIndex ?? minSelectableIndex),
++      2000
++    )
++    return () => clearTimeout(timer)
++  }, [initialIndex, isSelectionReady, manualIndex, minSelectableIndex])
++  const selectedDeviceCount = manualIndex ?? animatedIndex
+   const isDraggingSliderRef = useRef(false)
+ 
+   const isWithinSliderBand = (event: PointerEvent<HTMLCanvasElement>) => {
+@@ -138,8 +151,33 @@ export const DeviceCountPicker = ({
+             data-selection-ready={isSelectionReady}
+             data-selection-index={selectedDeviceCount}
+           >
++            {manualIndex !== undefined && (
++              <VStack fullWidth gap={12} data-testid="manual-device-picker">
++                {[0, 1, 2, 3].map(index => {
++                  const { key } = getVaultSetupVariant(index)
++                  return (
++                    <Button
++                      key={key}
++                      kind={index === manualIndex ? 'primary' : 'secondary'}
++                      aria-pressed={index === manualIndex}
++                      disabled={index < minSelectableIndex}
++                      onClick={() => setManualIndex(index)}
++                    >
++                      {t(`vaultSetupOverview.${key}.badgeTitle`)} ·{' '}
++                      {index
++                        ? t(`vaultSetupOverview.${key}.badgeSubtitle`)
++                        : t('vaultSetupOverview.fast.feature1Title')}
++                    </Button>
++                  )
++                })}
++              </VStack>
++            )}
+             <RiveComponent
+-              style={{ width: '100%', height: '100%' }}
++              style={{
++                width: '100%',
++                height: '100%',
++                display: manualIndex === undefined ? undefined : 'none',
++              }}
+               onPointerDown={event => {
+                 if (isWithinSliderBand(event)) {
+                   updateSliderSelection(event)
+@@ -162,7 +200,7 @@ export const DeviceCountPicker = ({
+                 isDraggingSliderRef.current = false
+               }}
+             />
+-            {isBelowMin && renderBelowMin ? (
++            {manualIndex === undefined && isBelowMin && renderBelowMin ? (
+               <BelowMinOverlay>
+                 {renderBelowMin(selectedDeviceCount)}
+               </BelowMinOverlay>
+diff --git a/core/ui/vault/create/setup-vault/vault-setup-overview/VaultSetupOverviewContent.tsx b/core/ui/vault/create/setup-vault/vault-setup-overview/VaultSetupOverviewContent.tsx
+index 3dcad85..14139b1 100644
+--- a/core/ui/vault/create/setup-vault/vault-setup-overview/VaultSetupOverviewContent.tsx
++++ b/core/ui/vault/create/setup-vault/vault-setup-overview/VaultSetupOverviewContent.tsx
+@@ -44,8 +44,8 @@ export const VaultSetupOverviewContent = ({
+         <Button
+           style={{ width: '100%' }}
+           onClick={onGetStarted}
+-          disabled={isLoading || isGetStartedLoading}
+-          loading={isLoading || isGetStartedLoading}
++          disabled={isGetStartedLoading}
++          loading={isGetStartedLoading}
+         >
+           {t('get_started')}
+         </Button>
+@@ -63,7 +63,13 @@ export const VaultSetupOverviewContent = ({
+             subtitle={t(`vaultSetupOverview.${key}.badgeSubtitle`)}
+           />
+         </OverviewHeader>
+-        <AnimationContainer>
++        <AnimationContainer
++          style={
++            isLoading
++              ? { position: 'absolute', visibility: 'hidden' }
++              : undefined
++          }
++        >
+           <RiveComponent />
+         </AnimationContainer>
+         <BottomSection>
