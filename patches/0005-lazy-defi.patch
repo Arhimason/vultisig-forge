@@ -1,0 +1,52 @@
+diff --git a/core/ui/vault/home/HomePager.tsx b/core/ui/vault/home/HomePager.tsx
+index 9dca1c1..722a3e8 100644
+--- a/core/ui/vault/home/HomePager.tsx
++++ b/core/ui/vault/home/HomePager.tsx
+@@ -1,9 +1,11 @@
++import { currentProductBrand } from '@core/ui/product/brand'
++import { useCore } from '@core/ui/state/core'
+ import { Center } from '@lib/ui/layout/Center'
+ import { Spinner } from '@lib/ui/loaders/Spinner'
+ import { requestIdle } from '@lib/ui/utils/requestIdle'
+ import { useQueryClient } from '@tanstack/react-query'
+ import { animate, motion, useReducedMotion, useTransform } from 'framer-motion'
+-import { Suspense, useEffect, useRef, useState } from 'react'
++import { Activity, Suspense, useEffect, useRef, useState } from 'react'
+ import styled from 'styled-components'
+ 
+ import { HomeFloatingHeader } from './HomeFloatingHeader'
+@@ -22,6 +24,8 @@ type HomePagerProps = {
+ export const HomePager = ({ tab }: HomePagerProps) => {
+   const { position } = useHomeMotion()
+   const queryClient = useQueryClient()
++  const { client } = useCore()
++  const lazyDefi = client === 'extension' && currentProductBrand === 'vultisig'
+   const shouldReduceMotion = useReducedMotion() === true
+   const tabIndex = homeTabs.indexOf(tab)
+   const [isDefiNeeded, setIsDefiNeeded] = useState(tab === 'defi')
+@@ -31,8 +35,10 @@ export const HomePager = ({ tab }: HomePagerProps) => {
+     setIsDefiNeeded(true)
+   }
+ 
+-  // Mounted off screen once home is idle, so the first switch only slides.
+-  useEffect(() => requestIdle(() => setIsDefiNeeded(true)), [])
++  // Keep the shared balance outside the activity: combined totals need it on both tabs.
++  useEffect(() => {
++    if (!lazyDefi) return requestIdle(() => setIsDefiNeeded(true))
++  }, [lazyDefi])
+ 
+   // Pages stay mounted, so a switch must also refetch what has gone stale.
+   const shownIndexRef = useRef(tabIndex)
+@@ -63,7 +69,11 @@ export const HomePager = ({ tab }: HomePagerProps) => {
+                 </Center>
+               }
+             >
+-              <LazyDefiHomePage />
++              <Activity
++                mode={lazyDefi && tab !== 'defi' ? 'hidden' : 'visible'}
++              >
++                <LazyDefiHomePage />
++              </Activity>
+             </Suspense>
+           ) : null}
+         </HomePagerPage>

@@ -117,8 +117,13 @@ def build(pin, trial, live):
         run(src, *yarn, "install", "--immutable")
         patches = apply(src, pin, STATE)
         run_test(src, "fees.test.mjs", options=["--test"])
+        run_test(src, "home-total.test.mts", options=["--import", "tsx", "--test"])
         run(src, *yarn, "test", "--maxWorkers=3", "core/ui/vault/swap",
-            "core/ui/vault/settings/advanced/customRpc", "core/ui/vult/discount")
+            "core/ui/vault/settings/advanced/customRpc", "core/ui/vult/discount",
+            "core/ui/defi", "core/ui/storage/defi", "core/ui/storage/dismissedBanners",
+            "core/ui/vault/chain/tron", "core/ui/vault/deposit/tron",
+            "core/ui/vault/create/setup-vault", "core/ui/vault/queries",
+            "core/ui/chain/coin/price/queries")
         run(src, *yarn, "workspace", "@clients/extension", "test:unit", "--maxWorkers=3")
         if live:
             run_test(src, "quotes.mjs")
@@ -128,6 +133,7 @@ def build(pin, trial, live):
         output.mkdir()
         pack(src, output, pin, patches)
         run_test(src, "smoke.mts", options=["--import", "tsx"], args=[output / "extension"])
+        run_test(src, "home.mts", options=["--import", "tsx"], args=[output / "extension"])
         git(src, "diff", "--exit-code")
         if patches != {p.name: sha(p) for p in series()}:
             raise ValueError("Patch series changed during build")

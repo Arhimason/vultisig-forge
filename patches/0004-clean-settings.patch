@@ -1,0 +1,106 @@
+diff --git a/core/ui/settings/index.tsx b/core/ui/settings/index.tsx
+index 2f15550..02909b4 100644
+--- a/core/ui/settings/index.tsx
++++ b/core/ui/settings/index.tsx
+@@ -62,7 +62,9 @@ export const SettingsPage = ({
+   const currency = useFiatCurrency()
+   const language = useLanguage()
+ 
+-  const shouldShowVultDiscounts = currentProductBrand === 'vultisig'
++  const isVultisig = currentProductBrand === 'vultisig'
++  const showExtras = client !== 'extension' || !isVultisig
++  const shouldShowVultDiscounts = isVultisig && showExtras
+ 
+   return (
+     <VStack fullHeight>
+@@ -139,35 +141,39 @@ export const SettingsPage = ({
+             />
+             <TokenApprovalsSettingsRow />
+           </SettingsSection>
+-          {shouldShowVultisigCommunity && <SettingsCommunity />}
+-          <SettingsSection title={t('support')}>
+-            <SettingsItem
+-              icon={<SquareQuestionFilledIcon />}
+-              onClick={() => navigate({ id: 'faq' })}
+-              title={t('faq')}
+-            />
+-            {client === 'desktop' && checkUpdate}
+-            <SettingsItem
+-              icon={<BookBookmarkFilledIcon />}
+-              onClick={() => openUrl(currentProductEducationUrl)}
+-              title={t('vultisig_education')}
+-            />
+-            {!shouldShowVultisigCommunity && <ShareAppSettingsItem />}
+-          </SettingsSection>
+-          <SettingsSection title={t('legal')}>
+-            <SettingsItem
+-              chevron="large"
+-              icon={<ShieldOutlineIcon />}
+-              onClick={() => openUrl(vultisigPrivacyPolicyUrl)}
+-              title={t('privacy_policy')}
+-            />
+-            <SettingsItem
+-              chevron="large"
+-              icon={<NoteIcon />}
+-              onClick={() => openUrl(vultisigTermsOfServiceUrl)}
+-              title={t('terms_of_service')}
+-            />
+-          </SettingsSection>
++          {showExtras && (
++            <>
++              {shouldShowVultisigCommunity && <SettingsCommunity />}
++              <SettingsSection title={t('support')}>
++                <SettingsItem
++                  icon={<SquareQuestionFilledIcon />}
++                  onClick={() => navigate({ id: 'faq' })}
++                  title={t('faq')}
++                />
++                {client === 'desktop' && checkUpdate}
++                <SettingsItem
++                  icon={<BookBookmarkFilledIcon />}
++                  onClick={() => openUrl(currentProductEducationUrl)}
++                  title={t('vultisig_education')}
++                />
++                {!shouldShowVultisigCommunity && <ShareAppSettingsItem />}
++              </SettingsSection>
++              <SettingsSection title={t('legal')}>
++                <SettingsItem
++                  chevron="large"
++                  icon={<ShieldOutlineIcon />}
++                  onClick={() => openUrl(vultisigPrivacyPolicyUrl)}
++                  title={t('privacy_policy')}
++                />
++                <SettingsItem
++                  chevron="large"
++                  icon={<NoteIcon />}
++                  onClick={() => openUrl(vultisigTermsOfServiceUrl)}
++                  title={t('terms_of_service')}
++                />
++              </SettingsSection>
++            </>
++          )}
+         </VStack>
+         <VStack alignItems="center">{insiderOptions}</VStack>
+       </SettingsPageContent>
+diff --git a/core/ui/vault/settings/index.tsx b/core/ui/vault/settings/index.tsx
+index cb253ca..605c98c 100644
+--- a/core/ui/vault/settings/index.tsx
++++ b/core/ui/vault/settings/index.tsx
+@@ -1,5 +1,6 @@
+ import { useCoreNavigate } from '@core/ui/navigation/hooks/useCoreNavigate'
+ import { useIsPasscodeRequired } from '@core/ui/passcodeEncryption/state/useIsPasscodeRequired'
++import { currentProductBrand } from '@core/ui/product/brand'
+ import { SettingsItem } from '@core/ui/settings/SettingsItem'
+ import { SettingsPageHeader } from '@core/ui/settings/SettingsPageHeader'
+ import { SettingsSection } from '@core/ui/settings/SettingsSection'
+@@ -31,7 +32,9 @@ export const VaultSettingsPage = () => {
+   const addresses = useCurrentVaultAddresses()
+   const hasPasscodeEncryption = useIsPasscodeRequired()
+ 
+-  const areReferralsEnabled = Boolean(addresses[Chain.THORChain])
++  const areReferralsEnabled =
++    (client !== 'extension' || currentProductBrand !== 'vultisig') &&
++    Boolean(addresses[Chain.THORChain])
+   // Only desktop registers a migrate page; the extension's view is empty.
+   const canMigrate =
+     client === 'desktop' &&

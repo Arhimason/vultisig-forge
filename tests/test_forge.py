@@ -66,8 +66,13 @@ class ForgeTests(unittest.TestCase):
         self.assertTrue(self.target.is_dir())
 
     def test_real_series(self):
-        self.assertEqual([p.stem for p in patchctl.series()],
-                         ["0001-zero-swap-fees", "0002-advanced-settings"])
+        self.assertEqual([p.stem for p in patchctl.series()], [
+            "0001-zero-swap-fees",
+            "0002-advanced-settings",
+            "0003-no-promotions",
+            "0004-clean-settings",
+            "0005-lazy-defi",
+        ])
 
     def test_patch_conflict_records_first_failure(self):
         git = lambda *args: patchctl.git(self.src, *args)
