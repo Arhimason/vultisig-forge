@@ -1,0 +1,763 @@
+diff --git a/clients/extension/src/components/side-panel/ForgeDiagnostics.tsx b/clients/extension/src/components/side-panel/ForgeDiagnostics.tsx
+new file mode 100644
+index 0000000..a2d511e
+--- /dev/null
++++ b/clients/extension/src/components/side-panel/ForgeDiagnostics.tsx
+@@ -0,0 +1,113 @@
++import { clearDiagnostics, diagnosticsReport } from '@core/ui/forgeDiagnostics'
++import { quickSettingsIconWidth } from '@core/ui/settings/constants'
++import { SettingsItem } from '@core/ui/settings/SettingsItem'
++import { Button } from '@lib/ui/buttons/Button'
++import { borderRadius } from '@lib/ui/css/borderRadius'
++import { InfoIcon } from '@lib/ui/icons/InfoIcon'
++import { getColor } from '@lib/ui/theme/getters'
++import { useState } from 'react'
++import { useTranslation } from 'react-i18next'
++import styled from 'styled-components'
++
++export function ForgeDiagnostics() {
++  const { i18n } = useTranslation()
++  const ru = i18n.language.startsWith('ru')
++  const [report, setReport] = useState('')
++  const [status, setStatus] = useState('')
++  const [busy, setBusy] = useState(false)
++  async function run(action: 'read' | 'copy' | 'clear') {
++    setBusy(true)
++    setStatus('')
++    try {
++      if (action === 'copy') {
++        await navigator.clipboard.writeText(report)
++        setStatus(ru ? 'Скопировано' : 'Copied')
++      } else {
++        if (action === 'clear') {
++          await clearDiagnostics()
++          setReport('')
++          setStatus(ru ? 'Журнал очищен' : 'Log cleared')
++        }
++        setReport(await diagnosticsReport())
++      }
++    } catch {
++      setStatus(ru ? 'Не удалось выполнить действие' : 'Action failed')
++    } finally {
++      setBusy(false)
++    }
++  }
++  return (
++    <>
++      <SettingsItem
++        icon={<InfoIcon />}
++        iconWidth={quickSettingsIconWidth}
++        title={ru ? 'Диагностика Forge' : 'Forge diagnostics'}
++        description={
++          ru ? 'Сети и ошибки за сеанс' : 'Networks and errors this session'
++        }
++        onClick={() => {
++          if (!busy) {
++            setStatus('')
++            if (report) setReport('')
++            else void run('read')
++          }
++        }}
++      />
++      {report && (
++        <Panel>
++          <p>
++            {ru
++              ? 'До 60 событий. Время, сеть, этап и результат. Без адресов и сумм.'
++              : 'Up to 60 events. Time, network, stage and result. No addresses or amounts.'}
++          </p>
++          <pre data-testid="forge-report">{report}</pre>
++          <Button disabled={busy} onClick={() => void run('copy')}>
++            {ru ? 'Скопировать отчёт' : 'Copy report'}
++          </Button>
++          <Button
++            disabled={busy}
++            kind="secondary"
++            onClick={() => void run('read')}
++          >
++            {ru ? 'Обновить' : 'Refresh'}
++          </Button>
++          <Button
++            disabled={busy}
++            kind="secondary"
++            onClick={() => void run('clear')}
++          >
++            {ru ? 'Очистить журнал' : 'Clear log'}
++          </Button>
++        </Panel>
++      )}
++      {status && <span role="status">{status}</span>}
++    </>
++  )
++}
++
++const Panel = styled.div`
++  display: grid;
++  grid-template-columns: repeat(2, minmax(0, 1fr));
++  gap: 8px;
++  padding: 12px;
++  color: ${getColor('textShy')};
++  font-size: 13px;
++  p,
++  pre,
++  button:first-of-type {
++    grid-column: 1 / -1;
++  }
++  pre {
++    ${borderRadius.sm};
++    background: ${getColor('settingsFieldBackground')};
++    color: ${getColor('text')};
++    font: 12px/1.5 monospace;
++    white-space: pre-wrap;
++    overflow-wrap: anywhere;
++    user-select: text;
++    max-height: 200px;
++    overflow: auto;
++    margin: 0;
++    padding: 10px;
++  }
++`
+diff --git a/clients/extension/src/navigation/views/ExtensionSettingsView.tsx b/clients/extension/src/navigation/views/ExtensionSettingsView.tsx
+index d8513a3..1bbc2af 100644
+--- a/clients/extension/src/navigation/views/ExtensionSettingsView.tsx
++++ b/clients/extension/src/navigation/views/ExtensionSettingsView.tsx
+@@ -4,6 +4,7 @@ import { Prioritize } from '@clients/extension/src/components/prioritize'
+ import { StationMigrationSettingsEntry } from '@clients/extension/src/components/settings/StationMigrationSettingsEntry'
+ import { SettingsPage } from '@core/ui/settings'
+ 
++import { ForgeDiagnostics } from '../../components/side-panel/ForgeDiagnostics'
+ import { ManageMagic } from '../../components/side-panel/ManageMagic'
+ import { ManageSidePanel } from '../../components/side-panel/ManageSidePanel'
+ 
+@@ -18,6 +19,7 @@ export const ExtensionSettingsView = () => (
+       <>
+         <ManageSidePanel />
+         <ManageMagic />
++        <ForgeDiagnostics />
+       </>
+     }
+   />
+diff --git a/core/ui/chain/security/blockaid/tx/queries/blockaidTxSimulation.ts b/core/ui/chain/security/blockaid/tx/queries/blockaidTxSimulation.ts
+index a40d7cc..05bde64 100644
+--- a/core/ui/chain/security/blockaid/tx/queries/blockaidTxSimulation.ts
++++ b/core/ui/chain/security/blockaid/tx/queries/blockaidTxSimulation.ts
+@@ -5,15 +5,23 @@ import { BlockaidSupportedEvmChain } from '@vultisig/core-chain/security/blockai
+ import { getTxBlockaidSimulation } from '@vultisig/core-chain/security/blockaid/tx/simulation'
+ import { BlockaidTxSimulationInput } from '@vultisig/core-chain/security/blockaid/tx/simulation/resolver'
+ 
++import { observed } from '../../../../../forgeDiagnostics'
++
+ export const getBlockaidTxSimulationQuery = (
+   input: BlockaidTxSimulationInput
+ ) => {
+   if (isChainOfKind(input.chain, 'solana')) {
+     return {
+       queryKey: ['blockaidTxSimulation', input],
+-      queryFn: async () =>
+-        getTxBlockaidSimulation(
+-          input as BlockaidTxSimulationInput<typeof Chain.Solana>
++      queryFn: () =>
++        observed(
++          'blockaid.simulation',
++          input.chain,
++          () =>
++            getTxBlockaidSimulation(
++              input as BlockaidTxSimulationInput<typeof Chain.Solana>
++            ),
++          result => (result ? 'ok' : 'invalid-response')
+         ),
+       ...noRefetchQueryOptions,
+     }
+@@ -21,9 +29,15 @@ export const getBlockaidTxSimulationQuery = (
+ 
+   return {
+     queryKey: ['blockaidTxSimulation', input],
+-    queryFn: async () =>
+-      getTxBlockaidSimulation(
+-        input as BlockaidTxSimulationInput<BlockaidSupportedEvmChain>
++    queryFn: () =>
++      observed(
++        'blockaid.simulation',
++        input.chain,
++        () =>
++          getTxBlockaidSimulation(
++            input as BlockaidTxSimulationInput<BlockaidSupportedEvmChain>
++          ),
++        result => (result ? 'ok' : 'invalid-response')
+       ),
+     ...noRefetchQueryOptions,
+   }
+diff --git a/core/ui/chain/security/blockaid/tx/queries/blockaidTxValidation.ts b/core/ui/chain/security/blockaid/tx/queries/blockaidTxValidation.ts
+index 6d727c8..da3b445 100644
+--- a/core/ui/chain/security/blockaid/tx/queries/blockaidTxValidation.ts
++++ b/core/ui/chain/security/blockaid/tx/queries/blockaidTxValidation.ts
+@@ -8,6 +8,8 @@ import {
+ } from '@vultisig/core-chain/security/blockaid/tx/validation/api/core'
+ import { BlockaidTxValidationInput } from '@vultisig/core-chain/security/blockaid/tx/validation/resolver'
+ 
++import { observed } from '../../../../../forgeDiagnostics'
++
+ export type BlockaidTxScanResult = {
+   level: RiskLevel
+   description?: string
+@@ -53,21 +55,27 @@ export const getBlockaidTxValidationQuery = (
+   input: BlockaidTxValidationInput
+ ) => ({
+   queryKey: ['blockaidTxValidation', input],
+-  queryFn: async (): Promise<BlockaidTxScanResult> => {
+-    const validation = await getTxBlockaidValidation(input)
++  queryFn: () =>
++    observed(
++      'blockaid.scan',
++      input.chain,
++      async (): Promise<BlockaidTxScanResult> => {
++        const validation = await getTxBlockaidValidation(input)
+ 
+-    if (isBlockaidValidationError(validation)) {
+-      throw new Error('Blockaid could not complete the transaction scan')
+-    }
++        if (isBlockaidValidationError(validation)) {
++          throw new Error('Blockaid could not complete the transaction scan')
++        }
+ 
+-    const result = parseBlockaidValidation(validation)
++        const result = parseBlockaidValidation(validation)
+ 
+-    if (!result) {
+-      return null
+-    }
++        if (!result) {
++          return null
++        }
+ 
+-    return { ...result, description: getValidationDescription(validation) }
+-  },
++        return { ...result, description: getValidationDescription(validation) }
++      },
++      result => (result ? 'risk' : 'ok')
++    ),
+   ...noRefetchQueryOptions,
+   ...settlingOptions,
+ })
+diff --git a/core/ui/forgeDiagnostics.ts b/core/ui/forgeDiagnostics.ts
+new file mode 100644
+index 0000000..8ad7821
+--- /dev/null
++++ b/core/ui/forgeDiagnostics.ts
+@@ -0,0 +1,162 @@
++import { Chain } from '@vultisig/core-chain/Chain'
++
++const key = 'forgeDiagnostics'
++const stages = [
++  'blockaid.scan',
++  'blockaid.simulation',
++  'blockaid.recheck',
++  'balance',
++  'fees',
++  'quote',
++  'route',
++  'budget',
++  'review',
++  'sign',
++  'broadcast',
++  'confirmation',
++  'credit',
++] as const
++const outcomes = [
++  'ok',
++  'risk',
++  'timeout',
++  'network',
++  'scan-error',
++  'invalid-response',
++  'error',
++  'no-route',
++  'unsupported',
++  'stopped',
++  'rejected',
++  'submitted',
++  'failed',
++  'retryable',
++  'waiting',
++] as const
++type Stage = (typeof stages)[number]
++type Result = (typeof outcomes)[number] | `HTTP ${number}`
++type Entry = {
++  time: number
++  chain: Chain
++  stage: Stage
++  result: Result
++  ms: number
++}
++
++// Only fixed labels and numbers cross the storage boundary. Never serialize
++// exceptions, query keys, RPC arguments, provider messages or wallet objects.
++export function failureCode(error: unknown): Result {
++  if (
++    error &&
++    typeof error === 'object' &&
++    'status' in error &&
++    typeof error.status === 'number' &&
++    Number.isInteger(error.status) &&
++    error.status >= 400 &&
++    error.status <= 599
++  )
++    return `HTTP ${error.status}`
++  if (!(error instanceof Error)) return 'error'
++  if (error.message === 'Blockaid could not complete the transaction scan')
++    return 'scan-error'
++  if (
++    error.name === 'TimeoutError' ||
++    error.message === 'Timeout' ||
++    error.message.startsWith('queryUrl: request timed out')
++  )
++    return 'timeout'
++  if (error.name === 'SyntaxError') return 'invalid-response'
++  if (
++    /failed to fetch|networkerror|network request failed/i.test(error.message)
++  )
++    return 'network'
++  return 'error'
++}
++
++function clean(data: unknown): Entry[] {
++  if (!Array.isArray(data)) return []
++  const rows: Entry[] = []
++  for (const row of data.slice(-60)) {
++    if (!row || typeof row !== 'object') continue
++    const { time, chain, stage, result, ms } = row
++    if (
++      !Object.values(Chain).includes(chain) ||
++      !stages.some(s => s === stage) ||
++      !(
++        outcomes.some(s => s === result) ||
++        (typeof result === 'string' && /^HTTP [45]\d\d$/.test(result))
++      ) ||
++      !Number.isSafeInteger(time) ||
++      time < 0 ||
++      time > 8640000000000000 ||
++      !Number.isSafeInteger(ms) ||
++      ms < 0
++    )
++      continue
++    rows.push({ time, chain, stage, result, ms })
++  }
++  return rows
++}
++
++async function read() {
++  return clean((await chrome.storage.session.get(key))[key])
++}
++
++export function record(
++  stage: Stage,
++  chain: Chain,
++  result: Result,
++  start = Date.now()
++) {
++  if (
++    typeof chrome === 'undefined' ||
++    !chrome.runtime?.id ||
++    !chrome.storage?.session ||
++    typeof navigator === 'undefined' ||
++    !navigator.locks
++  )
++    return
++  const time = Date.now()
++  const row = { time, chain, stage, result, ms: Math.max(0, time - start) }
++  void navigator.locks
++    .request(key, async () => {
++      await chrome.storage.session.set({
++        [key]: clean([...(await read()), row]),
++      })
++    })
++    .catch(() => undefined)
++}
++
++export async function observed<T>(
++  stage: Stage,
++  chain: Chain,
++  run: () => Promise<T>,
++  outcome?: (value: T) => Result
++) {
++  const start = Date.now()
++  try {
++    const value = await run()
++    if (outcome) record(stage, chain, outcome(value), start)
++    return value
++  } catch (error) {
++    record(stage, chain, failureCode(error), start)
++    throw error
++  }
++}
++
++export function clearDiagnostics() {
++  return navigator.locks.request(key, () => chrome.storage.session.remove(key))
++}
++
++export function diagnosticsReport() {
++  return navigator.locks.request(key, async () => {
++    const rows = await read()
++    return [
++      `Forge ${chrome.runtime.getManifest().version} | UTC | last 60 events`,
++      ...rows.map(
++        r =>
++          `${new Date(r.time).toISOString()} ${r.chain} ${r.stage} ${r.result} ${r.ms}ms`
++      ),
++    ].join('\n')
++  })
++}
+diff --git a/core/ui/mpc/keysign/broadcastKeysignTx.ts b/core/ui/mpc/keysign/broadcastKeysignTx.ts
+index 43e3bba..75c68c6 100644
+--- a/core/ui/mpc/keysign/broadcastKeysignTx.ts
++++ b/core/ui/mpc/keysign/broadcastKeysignTx.ts
+@@ -2,6 +2,8 @@ import { broadcastTx } from '@vultisig/core-chain/tx/broadcast'
+ import { attempt } from '@vultisig/lib-utils/attempt'
+ import { extractErrorMsg } from '@vultisig/lib-utils/error/extractErrorMsg'
+ 
++import { failureCode, record } from '../../forgeDiagnostics'
++
+ /**
+  * Marks a failure that happened while broadcasting an already-signed
+  * transaction to the chain's RPC, as opposed to an MPC device/session failure
+@@ -33,8 +35,10 @@ export class BroadcastError extends Error {
+ export const broadcastKeysignTx = async (
+   input: Parameters<typeof broadcastTx>[0]
+ ): Promise<string | undefined> => {
++  const start = Date.now()
+   const result = await attempt(() => broadcastTx(input))
+   if ('error' in result) {
++    record('broadcast', input.chain, failureCode(result.error), start)
+     throw new BroadcastError(result.error)
+   }
+ 
+@@ -42,9 +46,16 @@ export const broadcastKeysignTx = async (
+   // a resolver bug throws. Both are on-chain rejections from the user's point
+   // of view, so both become a BroadcastError.
+   if (result.data.status === 'failed') {
++    record(
++      'broadcast',
++      input.chain,
++      result.data.retryable ? 'retryable' : 'rejected',
++      start
++    )
+     throw new BroadcastError(result.data.cause)
+   }
+ 
++  record('broadcast', input.chain, 'submitted', start)
+   return result.data.txHash
+ }
+ 
+diff --git a/core/ui/mpc/keysign/review/KeysignReviewSheet.tsx b/core/ui/mpc/keysign/review/KeysignReviewSheet.tsx
+index e9ace34..36031c2 100644
+--- a/core/ui/mpc/keysign/review/KeysignReviewSheet.tsx
++++ b/core/ui/mpc/keysign/review/KeysignReviewSheet.tsx
+@@ -20,6 +20,7 @@ import {
+ import { BlockaidTxScan } from '../../../chain/security/blockaid/tx/BlockaidTxScan'
+ import { BlockaidTxScanResult } from '../../../chain/security/blockaid/tx/queries/blockaidTxValidation'
+ import { useBlockaidTxScanQuery } from '../../../chain/security/blockaid/tx/queries/useBlockaidTxScanQuery'
++import { failureCode } from '../../../forgeDiagnostics'
+ import { AutoStart } from '../prompt/autoStart'
+ import { RefetchableKeysignPayloadQuery } from '../start/refreshKeysignPayload'
+ import { resolveStartKeysignPromptProps } from '../start/resolveStartKeysignPromptProps'
+@@ -100,7 +101,8 @@ export const KeysignReviewSheet = ({
+   const [scanFailure, setScanFailure] = useState<string>()
+   useEffect(() => {
+     if (!auto || (!scanResult && !scanError)) return
+-    if (scanError && !keysignPayloadQuery.error) setScanFailure(auto.scanFailed)
++    if (scanError && !keysignPayloadQuery.error)
++      setScanFailure(`${auto.scanFailed} (${failureCode(scanError)})`)
+     auto.cancel()
+   }, [auto, scanResult, scanError, keysignPayloadQuery.error])
+   // "Continue anyway" waives the verdict for the payload it was given for, and
+diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
+index 20d1ecb..f9c5e87 100644
+--- a/core/ui/vault/swap/magic/Magic.tsx
++++ b/core/ui/vault/swap/magic/Magic.tsx
+@@ -18,6 +18,11 @@ import styled, { keyframes } from 'styled-components'
+ import { useCoinPricesQuery } from '../../../chain/coin/price/queries/useCoinPricesQuery'
+ import { useAssertWalletCore } from '../../../chain/providers/WalletCoreProvider'
+ import { getBlockaidTxValidationQuery } from '../../../chain/security/blockaid/tx/queries/blockaidTxValidation'
++import {
++  failureCode,
++  observed as observeTask,
++  record,
++} from '../../../forgeDiagnostics'
+ import { getSendFeeEstimateWithTronMemo } from '../../../mpc/keysign/fee/tronMemoFee'
+ import { useCoreViewState } from '../../../navigation/hooks/useCoreViewState'
+ import { usePasscode } from '../../../passcodeEncryption/state/passcode'
+@@ -246,27 +251,35 @@ export function Magic() {
+           return
+         }
+       }
+-      const value = await search({
+-        ...goal,
+-        coins,
+-        target,
+-        amount,
+-        prices: prices.data ?? {},
+-        signal: task.signal,
+-        progress: setCount,
+-        estimateSend: () =>
+-          getSendFeeEstimateWithTronMemo({
+-            coin: target,
+-            receiver: address,
++      const value = await observeTask(
++        'route',
++        target.chain,
++        () =>
++          search({
++            ...goal,
++            coins,
++            target,
+             amount,
+-            vaultId: getVaultId(vault),
+-            localPartyId: vault.localPartyId,
+-            publicKey,
+-            libType: toKeysignLibType(vault),
+-            walletCore,
+-            hexPublicKeyOverride: publicKey ? undefined : vault.publicKeyMldsa,
++            prices: prices.data ?? {},
++            signal: task.signal,
++            progress: setCount,
++            estimateSend: () =>
++              getSendFeeEstimateWithTronMemo({
++                coin: target,
++                receiver: address,
++                amount,
++                vaultId: getVaultId(vault),
++                localPartyId: vault.localPartyId,
++                publicKey,
++                libType: toKeysignLibType(vault),
++                walletCore,
++                hexPublicKeyOverride: publicKey
++                  ? undefined
++                  : vault.publicKeyMldsa,
++              }),
+           }),
+-      })
++        r => (r.plans.length ? 'ok' : 'no-route')
++      )
+       if (task.signal.aborted) return
+       if (!resume) {
+         setResult(value)
+@@ -386,6 +399,7 @@ export function Magic() {
+     task.signal.throwIfAborted()
+     await save(prev, entry)
+     if (task.signal.aborted) return
++    record('review', from.chain, 'waiting')
+     const permit = grant.current
+     const current = { ...value, steps: value.plans[index].steps, amount }
+     if (
+@@ -418,16 +432,28 @@ export function Magic() {
+           )
+             return false
+           if (scanEnabled) {
+-            const input = await deadline(
+-              getBlockaidTxValidationInput({ payload: p, walletCore })
++            const result = await observeTask(
++              'blockaid.recheck',
++              from.chain,
++              async () => {
++                const input = await deadline(
++                  getBlockaidTxValidationInput({ payload: p, walletCore })
++                )
++                return input
++                  ? deadline(getBlockaidTxValidationQuery(input).queryFn())
++                  : undefined
++              },
++              value =>
++                value === undefined ? 'unsupported' : value ? 'risk' : 'ok'
+             )
+-            if (
+-              input &&
+-              (await deadline(getBlockaidTxValidationQuery(input).queryFn()))
+-            )
+-              return false
++            if (result) return false
+           }
+-          return deadline(checkBudget(permit, entry, current, p, estimate))
++          return observeTask(
++            'budget',
++            from.chain,
++            () => deadline(checkBudget(permit, entry, current, p, estimate)),
++            ok => (ok ? 'ok' : 'stopped')
++          )
+         },
+       },
+     })
+@@ -483,9 +509,19 @@ export function Magic() {
+     if (!pending || pending.phase !== 'waiting' || !pending.leg) return
+     const task = new AbortController()
+     const { leg } = pending
++    const started = Date.now()
+     void track(leg, creditCoin, task.signal)
+       .then(async settled => {
+         if (!settled || task.signal.aborted) return
++        if (leg.credit && settled !== 'failed')
++          record('credit', leg.credit.chain, 'ok', started)
++        else
++          record(
++            'confirmation',
++            leg.from.chain,
++            settled === 'failed' ? 'failed' : 'ok',
++            started
++          )
+         const entry: Pending =
+           settled === 'failed'
+             ? { ...pending, id: crypto.randomUUID(), phase: 'failed' }
+@@ -501,7 +537,9 @@ export function Magic() {
+         update(entry)
+         if (entry.phase === 'replan') resume(entry)
+       })
+-      .catch(() => {
++      .catch(error => {
++        if (!task.signal.aborted)
++          record('confirmation', leg.from.chain, failureCode(error), started)
+         if (!task.signal.aborted) setError(c.session)
+       })
+     return () => task.abort()
+diff --git a/core/ui/vault/swap/magic/Review.tsx b/core/ui/vault/swap/magic/Review.tsx
+index b4c9df5..3f07732 100644
+--- a/core/ui/vault/swap/magic/Review.tsx
++++ b/core/ui/vault/swap/magic/Review.tsx
+@@ -9,6 +9,7 @@ import { getRecordUnionValue } from '@vultisig/lib-utils/record/union/getRecordU
+ import { useEffect, useRef, useState } from 'react'
+ 
+ import { useAssertWalletCore } from '../../../chain/providers/WalletCoreProvider'
++import { failureCode, record } from '../../../forgeDiagnostics'
+ import { KeysignActionProvider } from '../../../mpc/keysign/action/KeysignActionProvider'
+ import { KeysignMutationListenerProvider } from '../../../mpc/keysign/action/state/keysignMutationListener'
+ import { getKeysignFeeAmount } from '../../../mpc/keysign/fee/tronMemoFee'
+@@ -198,7 +199,10 @@ function Sign({
+       if (automatic?.signal.aborted) throw Error()
+       setLocked(signing)
+     }
+-    void claim().catch(() => block(true))
++    void claim().catch(error => {
++      record('review', entry.leg.from.chain, failureCode(error))
++      block(true)
++    })
+   }, [
+     entry,
+     keysignPayload,
+@@ -218,6 +222,10 @@ function Sign({
+   return (
+     <KeysignMutationListenerProvider
+       value={{
++        onError: error => {
++          if (error.name !== 'BroadcastError')
++            record('sign', entry.leg.from.chain, failureCode(error))
++        },
+         onSuccess: result => {
+           if (!('txs' in result) || !locked.leg) {
+             fail()
+diff --git a/core/ui/vault/swap/magic/portfolio.ts b/core/ui/vault/swap/magic/portfolio.ts
+index b21cfe9..6fb1f68 100644
+--- a/core/ui/vault/swap/magic/portfolio.ts
++++ b/core/ui/vault/swap/magic/portfolio.ts
+@@ -9,6 +9,7 @@ import { coinKeyToString } from '@vultisig/core-chain/coin/Coin'
+ import { findSwapQuotes } from '@vultisig/core-chain/swap/quote/findSwapQuote'
+ 
+ import { getCoinBalanceQueryAmount } from '../../../chain/coin/queries/useBalancesQuery'
++import { observed } from '../../../forgeDiagnostics'
+ import { currentProductBrand } from '../../../product/brand'
+ import { buildSwapQuoteInput } from '../queries/buildSwapQuoteInput'
+ import { Asset, key, planPayment } from './plan'
+@@ -59,9 +60,8 @@ export async function search({
+ }: Search) {
+   // Read fresh balances, including zero balances. Never spend cached portfolio totals.
+   const load = async (coin: AccountCoin): Promise<Asset[]> => {
+-    const balance = await deadline(
+-      readBalance(coin),
+-      deep ? 12000 : 5500
++    const balance = await observed('balance', coin.chain, () =>
++      deadline(readBalance(coin), deep ? 12000 : 5500)
+     ).catch(() => undefined)
+     const price = prices[coinKeyToString(coin)]
+     if (balance === undefined) return []
+@@ -80,7 +80,9 @@ export async function search({
+   const [balances, estimate] = await Promise.all([
+     Promise.all(coins.filter(required).map(load)),
+     pay
+-      ? deadline(estimateSend(), deep ? 12000 : 4000).catch(() => undefined)
++      ? observed('fees', target.chain, () =>
++          deadline(estimateSend(), deep ? 12000 : 4000)
++        ).catch(() => undefined)
+       : 0n,
+   ])
+   const assets = balances.flat()
+@@ -165,16 +167,18 @@ export async function search({
+       progress(++count)
+       const source = coins.find(c => key(c) === key(from))!
+       const destination = coins.find(c => key(c) === key(to))!
+-      const result = await deadline(
+-        findSwapQuotes(
+-          buildSwapQuoteInput({
+-            from: source,
+-            to: destination,
+-            amount: input,
+-            productBrand: currentProductBrand,
+-          })
+-        ),
+-        deep ? 32000 : 11000
++      const result = await observed('quote', from.chain, () =>
++        deadline(
++          findSwapQuotes(
++            buildSwapQuoteInput({
++              from: source,
++              to: destination,
++              amount: input,
++              productBrand: currentProductBrand,
++            })
++          ),
++          deep ? 32000 : 11000
++        )
+       )
+       const best = result.ranked.find(
+         c => c.quote.safetyFingerprint === result.best.safetyFingerprint
+diff --git a/core/ui/vault/swap/magic/track.ts b/core/ui/vault/swap/magic/track.ts
+index f257a9c..3e780cc 100644
+--- a/core/ui/vault/swap/magic/track.ts
++++ b/core/ui/vault/swap/magic/track.ts
+@@ -2,6 +2,7 @@ import { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
+ import { getTxStatus } from '@vultisig/core-chain/tx/status'
+ 
+ import { unknownTxHash } from '../../../chain/tx/unknownTxHash'
++import { observed } from '../../../forgeDiagnostics'
+ import { deadline, readBalance } from './portfolio'
+ import { Leg, settle } from './session'
+ 
+@@ -23,19 +24,23 @@ export async function track(
+   while (!signal.aborted) {
+     const balance = await Promise.all([
+       coin
+-        ? deadline(readBalance(coin), 5500).catch(() => undefined)
++        ? observed('credit', coin.chain, () =>
++            deadline(readBalance(coin), 5500)
++          ).catch(() => undefined)
+         : undefined,
+       ...leg.hashes.map(async (hash, i) => {
+         if (statuses[i].status === 'success' && statuses[i].receipt) return
+         try {
+-          statuses[i] = await deadline(
+-            getTxStatus({
+-              chain: leg.from.chain,
+-              hash,
+-              senderAccountId: leg.sender,
+-              lastValidBlockHeight: leg.lastValidBlockHeight,
+-            }),
+-            6000
++          statuses[i] = await observed('confirmation', leg.from.chain, () =>
++            deadline(
++              getTxStatus({
++                chain: leg.from.chain,
++                hash,
++                senderAccountId: leg.sender,
++                lastValidBlockHeight: leg.lastValidBlockHeight,
++              }),
++              6000
++            )
+           )
+         } catch {
+           /* Keep polling on transient RPC failures. */

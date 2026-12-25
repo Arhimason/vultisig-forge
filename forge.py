@@ -143,6 +143,8 @@ def build(pin, trial, live):
         run(src, *yarn, "install", "--immutable")
         patches = apply(src, pin, STATE)
         run_test(src, "fees.test.mjs", options=["--test"])
+        run_test(src, "blockaid.test.mjs", options=["--test"])
+        run_test(src, "diagnostics.test.mts", options=["--import", "tsx", "--test"])
         run_test(src, "solana-quotes.test.mjs", options=["--test"])
         run_test(src, "magic.test.mts", options=["--test"])
         run_test(src, "invoice.test.mts", options=["--import", "tsx", "--test"])

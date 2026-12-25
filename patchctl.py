@@ -10,11 +10,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 PATCHES = ROOT / "patches"
 SDK = Path("node_modules/@vultisig/core-chain")
+MPC = Path("node_modules/@vultisig/core-mpc")
 SDK_FILES = [
     SDK / "dist/swap/native/limitSwapMemo.js",
     SDK / "dist/swap/quote/findSwapQuote.js",
     SDK / "dist/swap/general/lifi/api/getLifiSwapQuote.js",
     SDK / "dist/swap/general/swapkit/api/getSwapKitQuote.js",
+    MPC / "dist/security/blockaid/tx/validation/input/resolvers/evm.js",
+    MPC / "dist/security/blockaid/tx/simulation/input/resolvers/evm.js",
 ]
 
 
@@ -43,6 +46,8 @@ def apply(src, pin, state):
         raise ValueError("Expected a clean checkout of the pinned commit")
     if json.loads((src / SDK / "package.json").read_text())["version"] != pin["core_chain"]:
         raise ValueError("Review the new SDK version and its quote providers")
+    if json.loads((src / MPC / "package.json").read_text())["version"] != pin["core_mpc"]:
+        raise ValueError("Review the new MPC SDK version and its Blockaid inputs")
     for file in SDK_FILES:
         path = src / file
         if path.resolve() != path or path.stat().st_nlink != 1:

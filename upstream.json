@@ -3,6 +3,7 @@
   "tag": "v1.0.81",
   "commit": "b238e1d7d39c8a5c8c9cf79511b2fdc5a4332cfe",
   "core_chain": "6.4.1",
+  "core_mpc": "5.2.0",
   "backports": [
     "aae6f9942841fa20bf84ca31b346040f4f54b618",
     "dc7881cf27f1e8063244c113c1b518a4cfcc1864",

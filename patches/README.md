@@ -16,6 +16,8 @@
 | [0010](0010-magic-invoice.patch) | [Распознавание счёта и открытие Magic в боковой панели](0010-magic-invoice.md) | 0009 |
 | [0011](0011-magic-auto-fast-sign.patch) | [Auto Fast Sign для одного маршрута Magic](0011-magic-auto-fast-sign.md) | 0006, 0009, 0010 |
 | [0012](0012-forge-updates.patch) | [Уведомление о релизе Forge](0012-forge-updates.md) | Упаковщик Forge |
+| [0013](0013-blockaid-token-value.patch) | [Нулевая сумма нативной монеты для ERC-20 в Blockaid](0013-blockaid-token-value.md) | core-mpc 5.2.0 |
+| [0014](0014-forge-diagnostics.patch) | [Журнал диагностики в настройках](0014-forge-diagnostics.md) | 0009, 0010, 0011 |
 
 ## Границы Magic
 

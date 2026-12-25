@@ -20,7 +20,7 @@ class ForgeTests(unittest.TestCase):
         self.src = self.root / "src"
         self.src.mkdir()
         self.target = self.root / "dist"
-        self.pin = dict(tag="v1.0.0", core_chain="1.2.3")
+        self.pin = dict(tag="v1.0.0", core_chain="1.2.3", core_mpc="5.2.0")
         state = patch.object(forge, "STATE", self.state)
         state.start()
         self.addCleanup(state.stop)
@@ -57,8 +57,8 @@ class ForgeTests(unittest.TestCase):
         self.pack()
         manifest = self.target / "extension/manifest.json"
         data = json.loads(manifest.read_text())
-        self.assertEqual(data["version_name"], "v1.0.0-forge.2")
-        self.assertEqual(data["version"], "1.0.0.2")
+        self.assertEqual(data["version_name"], "v1.0.0-forge.3")
+        self.assertEqual(data["version"], "1.0.0.3")
         forge.dump(manifest, dict(data, version="0.2.1"))
         with self.assertRaisesRegex(ValueError, "Forge version"):
             verify.verify(self.target, self.pin, {})
@@ -89,6 +89,8 @@ class ForgeTests(unittest.TestCase):
             "0010-magic-invoice",
             "0011-magic-auto-fast-sign",
             "0012-forge-updates",
+            "0013-blockaid-token-value",
+            "0014-forge-diagnostics",
         ])
 
     def test_patch_conflict_records_first_failure(self):
@@ -102,6 +104,9 @@ class ForgeTests(unittest.TestCase):
             (self.src / file).parent.mkdir(exist_ok=True, parents=True)
             (self.src / file).write_text("fixture")
         forge.dump(self.src / patchctl.SDK / "package.json", {"version": self.pin["core_chain"]})
+        forge.dump(self.src / patchctl.MPC / "package.json", {"version": self.pin["core_mpc"]})
+        with self.assertRaisesRegex(ValueError, "MPC SDK"):
+            patchctl.apply(self.src, dict(self.pin, core_mpc="5.3.0"), self.state)
         with patch.object(patchctl, "PATCHES", self.root):
             diff = self.root / "0001-invalid.patch"
             diff.write_text("--- a/.gitignore\n+++ b/.gitignore\n@@ -1 +1 @@\n-wrong\n+new\n")

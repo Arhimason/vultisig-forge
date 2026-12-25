@@ -50,6 +50,12 @@ During automatic signing, **Remember password for 6 hours** is checked by defaul
 
 If Blockaid temporarily fails to scan a step during review, Magic retries the scan after 1, 2 and 4 seconds. A risk warning stops automatic signing immediately. If all attempts fail, Magic explains why it paused and leaves the step for manual review. Only the scan is retried.
 
+## Troubleshooting
+
+Open **Settings → Quick settings → Forge diagnostics** after a problem. Click **Refresh** to see new events, **Copy report** to copy the displayed text, or **Clear log** to remove the entries. For example, `blockaid.scan scan-error` means the scan could not finish, while `blockaid.scan risk` means Blockaid returned a warning.
+
+The report shows the extension version and up to 60 recent events across vaults in this browser session. Each event includes the UTC time, network, step, result and elapsed time. Forge leaves out addresses, amounts, transaction hashes, passwords and raw service responses. The log stays in the extension until you clear it, reload the extension or restart the browser. Nothing is sent automatically.
+
 ## Other changes
 
 - **Swaps** request a zero wallet fee. Network fees, provider fees and spreads still apply. Forge also adjusts LI.FI and SwapKit quotes from Solana.

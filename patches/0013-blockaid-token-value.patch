@@ -1,0 +1,26 @@
+diff --git a/node_modules/@vultisig/core-mpc/dist/security/blockaid/tx/simulation/input/resolvers/evm.js b/node_modules/@vultisig/core-mpc/dist/security/blockaid/tx/simulation/input/resolvers/evm.js
+index a1fe362..d425419 100644
+--- a/node_modules/@vultisig/core-mpc/dist/security/blockaid/tx/simulation/input/resolvers/evm.js
++++ b/node_modules/@vultisig/core-mpc/dist/security/blockaid/tx/simulation/input/resolvers/evm.js
+@@ -55,7 +55,7 @@ export const getEvmBlockaidTxSimulationInput = ({ payload, chain, }) => {
+     }
+     return toEvmBlockaidTxScanInput({
+         to: coin.id,
+-        value: `0x${bigIntToHex(amount)}`,
++        value: '0x0',
+         data: encodeFunctionData({
+             abi: erc20Abi,
+             functionName: 'transfer',
+diff --git a/node_modules/@vultisig/core-mpc/dist/security/blockaid/tx/validation/input/resolvers/evm.js b/node_modules/@vultisig/core-mpc/dist/security/blockaid/tx/validation/input/resolvers/evm.js
+index aadf722..352bf24 100644
+--- a/node_modules/@vultisig/core-mpc/dist/security/blockaid/tx/validation/input/resolvers/evm.js
++++ b/node_modules/@vultisig/core-mpc/dist/security/blockaid/tx/validation/input/resolvers/evm.js
+@@ -46,7 +46,7 @@ export const getEvmBlockaidTxValidationInput = ({ payload, chain, }) => {
+     }
+     return toEvmBlockaidTxScanInput({
+         to: coin.id,
+-        value: `0x${bigIntToHex(amount)}`,
++        value: '0x0',
+         data: encodeFunctionData({
+             abi: erc20Abi,
+             functionName: 'transfer',

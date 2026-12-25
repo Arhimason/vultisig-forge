@@ -648,6 +648,45 @@ try {
   console.log(
     'Cached prompt, rebuilt payload and missing-price stop before signing OK'
   )
+  await home()
+  await page.getByTestId('settings-button').click()
+  await page.getByText('Forge diagnostics', { exact: true }).click()
+  const report = page.getByTestId('forge-report')
+  const snapshot = await report.innerText()
+  assert.match(snapshot, /Ethereum blockaid.scan scan-error/)
+  assert.match(snapshot, /Ethereum blockaid.scan risk/)
+  for (const privateValue of [
+    recipient,
+    address,
+    vaultId,
+    'offline-fixture',
+    'invoice.test',
+  ]) {
+    assert.ok(!snapshot.includes(privateValue))
+  }
+  // Keep the host clipboard untouched.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async (text: string) => {
+          document.body.dataset.copied = text
+        },
+      },
+    })
+  })
+  await page.getByRole('button', { name: 'Copy report', exact: true }).click()
+  await page.getByText('Copied', { exact: true }).waitFor()
+  assert.equal(
+    await page.evaluate(() => document.body.dataset.copied),
+    snapshot
+  )
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await page.getByRole('button', { name: 'Clear log', exact: true }).click()
+  await page.getByText('Log cleared', { exact: true }).waitFor()
+  assert.equal((await report.innerText()).split('\n').length, 1)
+  console.log(
+    'Session diagnostics distinguish scan errors from risk, copy and clear OK'
+  )
   assert.deepEqual(errors, [])
 } catch (error) {
   console.error(
