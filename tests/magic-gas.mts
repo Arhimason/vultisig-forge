@@ -1,6 +1,11 @@
 // End-to-end planning only. All HTTP, including prices, RPC and swap quotes,
 // terminates in the disposable browser. Never open a signing prompt.
 import {
+  createTransferInstruction,
+  getAssociatedTokenAddressSync,
+  TOKEN_PROGRAM_ID,
+} from '@solana/spl-token'
+import {
   PublicKey,
   SystemProgram,
   TransactionMessage,
@@ -79,7 +84,11 @@ try {
   const address = chainAddress(chainFeeCoin.BSC.chain)
   const sol = chainAddress(chainFeeCoin.Solana.chain)
   const token = knownTokens.BSC.find(c => c.ticker === 'USDT')!
+  const stablecoins = knownTokens.Solana.filter(
+    c => c.ticker === 'USDC' || c.ticker === 'USDT'
+  )
   const coins = [
+    ...stablecoins.map(c => ({ ...c, address: sol })),
     { ...chainFeeCoin.Solana, address: sol },
     { ...chainFeeCoin.BSC, address },
     { ...token, address },
@@ -106,7 +115,32 @@ try {
   )
   const fromPubkey = new PublicKey(sol)
   const toPubkey = new PublicKey(new Uint8Array(32).fill(2))
-  let scenario: 'normal' | 'costly' | 'unavailable' | 'tight' = 'normal'
+  const splAccounts = stablecoins.map(coin => ({
+    pubkey: getAssociatedTokenAddressSync(
+      new PublicKey(coin.id!),
+      fromPubkey
+    ).toBase58(),
+    account: {
+      owner: TOKEN_PROGRAM_ID.toBase58(),
+      executable: false,
+      lamports: 2039280,
+      rentEpoch: 1,
+      data: {
+        program: 'spl-token',
+        space: 165,
+        parsed: {
+          type: 'account',
+          info: {
+            mint: coin.id,
+            owner: sol,
+            tokenAmount: { amount: '2000000', decimals: coin.decimals },
+          },
+        },
+      },
+    },
+  }))
+  let scenario: 'normal' | 'costly' | 'unavailable' | 'tight' | 'split' =
+    'normal'
   let depleted = false
   let requests = 0
   let sent = false
@@ -119,17 +153,21 @@ try {
     if (pathname.endsWith('/simple/price'))
       return json({
         solana: { usd: 60 },
+        'usd-coin': { usd: 1 },
         binancecoin: { usd: 500 },
         tether: { usd: 1 },
       })
-    if (
-      pathname.endsWith('/v1/quote') &&
-      searchParams.get('fromToken') === 'SOL'
-    ) {
+    const from = searchParams.get('fromToken')
+    const spl =
+      scenario === 'split' &&
+      splAccounts.find(a => a.account.data.parsed.info.mint === from)
+    if (pathname.endsWith('/v1/quote') && (from === 'SOL' || spl)) {
       requests++
       const n = BigInt(searchParams.get('fromAmount')!)
-      const gas = searchParams.get('toToken') === 'BNB'
+      const to = searchParams.get('toToken')
+      const gas = to === 'BNB'
       if (
+        (!gas && to?.toLowerCase() !== token.id!.toLowerCase()) ||
         (scenario === 'unavailable' && !gas) ||
         (scenario === 'tight' && gas && n < 2000000n)
       )
@@ -137,7 +175,7 @@ try {
           status: 400,
           json: { code: 1002, message: 'No available quote' },
         })
-      const value = n * 60n * 10n ** 9n
+      const value = spl ? n * 10n ** 12n : n * 60n * 10n ** 9n
       const output = gas
         ? (value * (scenario === 'costly' ? 15n : 97n)) / 50000n
         : (value * 998n) / 1000n
@@ -145,7 +183,14 @@ try {
         payerKey: fromPubkey,
         recentBlockhash: toPubkey.toBase58(),
         instructions: [
-          SystemProgram.transfer({ fromPubkey, toPubkey, lamports: n }),
+          spl
+            ? createTransferInstruction(
+                new PublicKey(spl.pubkey),
+                toPubkey,
+                fromPubkey,
+                n
+              )
+            : SystemProgram.transfer({ fromPubkey, toPubkey, lamports: n }),
         ],
       }).compileToV0Message()
       const data = Buffer.from(
@@ -160,8 +205,8 @@ try {
             {
               amount: '0',
               token: {
-                address: '11111111111111111111111111111111',
-                decimals: 9,
+                address: spl ? from : '11111111111111111111111111111111',
+                decimals: spl ? 6 : 9,
                 chainId: 1151111081099710,
               },
             },
@@ -178,15 +223,28 @@ try {
       }: {
         method: string
         id: string
-        params?: { data: `0x${string}` }[]
+        params?: { data: `0x${string}`; programId?: string }[]
       }) => {
         if (/^eth_send|^sendTransaction/.test(method)) sent = true
         const answers: Record<string, unknown> = {
           getBalance: {
             context: { slot: 1 },
-            value: depleted ? 0 : scenario === 'tight' ? 121666667 : 128333333,
+            value: depleted
+              ? 0
+              : scenario === 'split'
+                ? 65000000
+                : scenario === 'tight'
+                  ? 121666667
+                  : 128333333,
           },
-          getTokenAccountsByOwner: { context: { slot: 1 }, value: [] },
+          getTokenAccountsByOwner: {
+            context: { slot: 1 },
+            value:
+              scenario === 'split' &&
+              params?.[1]?.programId === TOKEN_PROGRAM_ID.toBase58()
+                ? splAccounts
+                : [],
+          },
           eth_getBalance: '0x0',
           eth_getTransactionCount: '0x0',
           eth_gasPrice: '0x2faf080',
@@ -319,12 +377,9 @@ try {
     await magic.getByText('Details changed. Recalculate the route.').waitFor()
     await page.waitForFunction(
       async code =>
-        (
-          await chrome.storage.session.get('forgeDiagnostics')
-        ).forgeDiagnostics.some(
-          (e: { stage: string; result: string }) =>
-            e.stage === 'magic.prepare' && e.result === code
-        ),
+        (await chrome.storage.session.get('forgeDiagnostics')).forgeDiagnostics
+          .filter((e: { stage: string }) => e.stage === 'magic.prepare')
+          .at(-1)?.result === code,
       reason
     )
     assert.deepEqual(
@@ -353,9 +408,51 @@ try {
     'manual',
     'manual',
   ])
+  // $3.90 in SOL and two $2 stablecoin balances. Both token swaps, the BNB
+  // top-up and the final SOL swap need fees from the same Solana account.
+  await page.clock.setFixedTime(new Date())
+  scenario = 'split'
+  requests = 0
+  await magic.getByRole('button', { name: 'Quick', exact: true }).click()
+  await magic.getByText('Compare routes', { exact: true }).click()
+  await expand.waitFor()
+  assert.equal(await start.count(), 0)
+  assert.ok(requests > 0 && requests <= 8)
+  requests = 0
+  await expand.click()
+  await start.waitFor()
+  assert.ok(requests > 0 && requests <= 30)
+  assert.equal(await auto.isChecked(), false)
+  const legs = magic.locator('li')
+  assert.equal(await legs.count(), 5)
+  const topup = await legs.first().innerText()
+  assert.match(topup, /Gas top-up/)
+  const swaps = (await legs.allInnerTexts()).slice(1, 4)
+  assert.match(swaps.slice(0, 2).join(' '), /USDC · Solana/)
+  assert.match(swaps.slice(0, 2).join(' '), /USDT · Solana/)
+  assert.match(swaps[2], /SOL · Solana/)
+  assert.match(await legs.last().innerText(), /7\.000001 USDT · BSC/)
+  await details.locator('summary').click()
+  const minimums = details.locator('.gas-row small').filter({
+    hasText: 'Wallet minimum',
+  })
+  assert.deepEqual(await minimums.allInnerTexts(), [
+    'Wallet minimum · 0.00089088 SOL',
+  ])
+  assert.deepEqual(
+    await worker.evaluate(key => chrome.storage.session.get(key), scope),
+    {}
+  )
+  assert.ok(await magic.evaluate(el => el.scrollWidth <= el.clientWidth))
+  // Change only a later swap source by one base unit, leaving the first
+  // swap, both gas balances and the destination intact.
+  const later = stablecoins.findIndex(c => !topup.includes(c.ticker))
+  assert.ok(later >= 0)
+  splAccounts[later].account.data.parsed.info.tokenAmount.amount = '1999999'
+  await expectStop('balance-changed')
   assert.deepEqual(errors, [])
   console.log(
-    'Magic gas, fee warning, tight invoice, Extended retry, balance change and quote expiry OK'
+    'Magic gas, fee warning, tight invoice, Extended retry, balance change, quote expiry and split funding OK'
   )
 } finally {
   await context.close()
