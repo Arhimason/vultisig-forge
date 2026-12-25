@@ -37,7 +37,8 @@ def series():
 
 
 def apply(src, pin, state):
-    if git(src, "rev-parse", "HEAD") != pin["commit"] or git(src, "status", "--porcelain"):
+    revision = (pin.get("backports") or [pin["commit"]])[-1]
+    if git(src, "rev-parse", "HEAD") != revision or git(src, "status", "--porcelain"):
         raise ValueError("Expected a clean checkout of the pinned commit")
     if json.loads((src / SDK / "package.json").read_text())["version"] != pin["core_chain"]:
         raise ValueError("Review the new SDK version and its quote providers")
@@ -59,13 +60,13 @@ def apply(src, pin, state):
                            stderr=subprocess.PIPE, text=True, errors="replace")
         except subprocess.CalledProcessError as error:
             print(error.stderr, file=sys.stderr, end="")
-            patchstats.record(state, pin["tag"], pin["commit"], hashes, patch.name, error.stderr, paths=files)
+            patchstats.record(state, pin["tag"], revision, hashes, patch.name, error.stderr, paths=files)
             (state / "conflict.json").write_text(json.dumps({
                 "upstream": pin, "patch": patch.name, "sha256": sha(patch)
             }, indent=2) + "\n")
             raise
         result[patch.name] = sha(patch)
-    patchstats.record(state, pin["tag"], pin["commit"], result, paths=files)
+    patchstats.record(state, pin["tag"], revision, result, paths=files)
     git(src, "diff", "--cached", "--check", base)
     print(git(src, "diff", "--cached", "--stat", base), flush=True)
     return result

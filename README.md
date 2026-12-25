@@ -1,6 +1,6 @@
 # Vultisig Forge
 
-Личный форк Chrome-расширения [vultisig/vultisig-windows](https://github.com/vultisig/vultisig-windows). В репозитории хранятся [точная база](upstream.json), [серия патчей](patches/README.md), [результаты проверок](docs/validation.md) и сборщик. Исходный репозиторий скачивается при сборке. Изменения не публикуются автоматически.
+Личный форк Chrome-расширения [vultisig/vultisig-windows](https://github.com/vultisig/vultisig-windows). В репозитории хранятся [точная база](upstream.json), [серия патчей](patches/README.md), [обновления после релиза](docs/backports.md), [результаты проверок](docs/validation.md) и сборщик. Исходный репозиторий скачивается при сборке. Изменения не публикуются автоматически.
 
 ## Установка для теста
 

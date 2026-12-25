@@ -99,6 +99,22 @@ def run_test(src, name, options=(), args=()):
         target.unlink()
 
 
+def checkout_backports(src, pin):
+    commits = pin.get("backports", [])
+    if not commits:
+        return
+    if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in commits):
+        raise ValueError("Expected full backport SHAs")
+    tip = commits[-1]
+    run(src, "git", "fetch", "--no-tags", "--depth", str(len(commits) + 1), "origin", tip)
+    parent = pin["commit"]
+    for commit in commits:
+        if git(src, "show", "-s", "--format=%P", commit) != parent:
+            raise ValueError(f"Unexpected backport parent for {commit}")
+        parent = commit
+    run(src, "git", "checkout", "--detach", tip)
+
+
 def build(pin, trial, live):
     state_tmp = STATE / "tmp"
     state_tmp.mkdir(exist_ok=True)
@@ -112,6 +128,7 @@ def build(pin, trial, live):
         run(ROOT, "git", "clone", "--depth", "1", "--single-branch", "--branch", pin["tag"], pin["repository"], src)
         if git(src, "rev-parse", "HEAD") != pin["commit"]:
             raise ValueError("Tag moved, refusing to install")
+        checkout_backports(src, pin)
         pm = json.loads((src / "package.json").read_text())["packageManager"]
         yarn = ["node", ".yarn/releases/" + pm.replace("@", "-") + ".cjs"]
         run(src, *yarn, "install", "--immutable")
@@ -119,6 +136,8 @@ def build(pin, trial, live):
         run_test(src, "fees.test.mjs", options=["--test"])
         run_test(src, "home-total.test.mts", options=["--import", "tsx", "--test"])
         run(src, *yarn, "test", "--maxWorkers=3", "core/ui/vault/swap",
+            "core/inpage-provider/popup/view/resolvers/sendTx/core/solana",
+            "core/ui/chain/security/blockaid",
             "core/ui/vault/settings/advanced/customRpc", "core/ui/vult/discount",
             "core/ui/defi", "core/ui/storage/defi", "core/ui/storage/dismissedBanners",
             "core/ui/vault/chain/tron", "core/ui/vault/deposit/tron",
@@ -160,10 +179,14 @@ def main():
         tag = args.tag or latest()
         commit = resolve(pin["repository"], tag)
         print("Pinned:", pin["tag"], pin["commit"], "\nCandidate:", tag, commit, flush=True)
+        if pin.get("backports"):
+            print("Pinned with backports:", pin["backports"][-1], flush=True)
         if pin["tag"] == tag and pin["commit"] != commit:
             raise ValueError("Tag moved")
         if args.action == "check":
             return
+        if tag != pin["tag"]:
+            pin.pop("backports", None)
         pin.update(tag=tag, commit=commit)
     elif args.tag:
         cli.error("Use trial --tag VERSION for unpinned builds")
