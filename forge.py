@@ -123,7 +123,7 @@ def build(pin, trial, live):
             "core/ui/defi", "core/ui/storage/defi", "core/ui/storage/dismissedBanners",
             "core/ui/vault/chain/tron", "core/ui/vault/deposit/tron",
             "core/ui/vault/create/setup-vault", "core/ui/vault/queries",
-            "core/ui/chain/coin/price/queries")
+            "core/ui/chain/coin/price/queries", "core/ui/mpc/fast/passwordCache.test.ts")
         run(src, *yarn, "workspace", "@clients/extension", "test:unit", "--maxWorkers=3")
         if live:
             run_test(src, "quotes.mjs")

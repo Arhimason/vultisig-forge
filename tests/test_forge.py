@@ -72,6 +72,7 @@ class ForgeTests(unittest.TestCase):
             "0003-no-promotions",
             "0004-clean-settings",
             "0005-lazy-defi",
+            "0006-extended-password-cache",
         ])
 
     def test_patch_conflict_records_first_failure(self):
