@@ -10,3 +10,6 @@
 | [0004](0004-clean-settings.patch) | [Настройки по варианту B](0004-clean-settings.md) | Нет |
 | [0005](0005-lazy-defi.patch) | [Открытие Earn по требованию](0005-lazy-defi.md) | Нет |
 | [0006](0006-extended-password-cache.patch) | [Запоминание пароля Fast Vault на 6 часов](0006-extended-password-cache.md) | Нет |
+| [0007](0007-skip-transfer-checkboxes.patch) | [Убрать парные подтверждения перевода и обмена](0007-skip-transfer-checkboxes.md) | Нет |
+| [0008](0008-solana-swap-quotes.patch) | [Котировки из Solana через LI.FI и SwapKit](0008-solana-swap-quotes.md) | Нет |
+| [0009](0009-magic-payments.patch) | [Magic — оплата и пополнение из портфеля](0009-magic-payments.md) | 0007 для контекста SendVerify, 0008 для маршрутов Solana |

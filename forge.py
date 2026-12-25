@@ -87,14 +87,14 @@ def promote(output, target):
         raise
 
 
-def run_test(src, name, options=(), args=()):
+def run_test(src, name, options=(), args=(), directory="."):
     # Resolve the exact workspace packages without adding fixtures to the build graph.
-    target = src / ("forge-" + name)
+    target = src / directory / ("forge-" + name)
     if target.exists():
         raise FileExistsError(target)
     shutil.copyfile(ROOT / "tests" / name, target)
     try:
-        run(src, "node", *options, target.name, *args)
+        run(src, "node", *options, target.relative_to(src), *args)
     finally:
         target.unlink()
 
@@ -134,6 +134,10 @@ def build(pin, trial, live):
         run(src, *yarn, "install", "--immutable")
         patches = apply(src, pin, STATE)
         run_test(src, "fees.test.mjs", options=["--test"])
+        run_test(src, "solana-quotes.test.mjs", options=["--test"])
+        run_test(src, "magic.test.mts", options=["--test"])
+        run_test(src, "magic-review.test.tsx", options=["node_modules/vitest/vitest.mjs", "run"],
+                 directory="core/ui/vault/swap/magic")
         run_test(src, "home-total.test.mts", options=["--import", "tsx", "--test"])
         run(src, *yarn, "test", "--maxWorkers=3", "core/ui/vault/swap",
             "core/inpage-provider/popup/view/resolvers/sendTx/core/solana",

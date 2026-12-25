@@ -1,4 +1,12 @@
 // Run against a built extension and an ephemeral Chrome profile. No production vaults.
+import {
+  decodeFunctionData,
+  encodeFunctionData,
+  parseAbi,
+  encodeAbiParameters,
+  parseAbiParameters,
+  toHex,
+} from 'viem'
 import { chromium } from 'playwright'
 import { resolve } from 'node:path'
 import assert from 'node:assert/strict'
@@ -64,8 +72,274 @@ try {
       await page.getByText('Not now', { exact: true }).click()
     }
   )
+  await page.route(/\/simple\/price/, route =>
+    route.fulfill({ json: { ethereum: { usd: 1000 }, 'usd-coin': { usd: 1 } } })
+  )
+  await page.route(/\/1inch\//, route => {
+    const amount = new URL(route.request().url()).searchParams.get('amount')
+    if (!amount) return route.abort()
+    return route.fulfill({
+      json: {
+        dstAmount: String(BigInt(amount) / 10n ** 9n),
+        tx: {
+          to: '0x111111125421ca6dc452d289314280a0f8842a65',
+          from: address,
+          value: amount,
+          data: encodeFunctionData({
+            abi: parseAbi([
+              'function swap(address executor, (address srcToken, address dstToken, address srcReceiver, address dstReceiver, uint256 amount, uint256 minReturnAmount, uint256 flags) desc, bytes data) payable returns (uint256 returnAmount, uint256 spentAmount)',
+            ]),
+            functionName: 'swap',
+            args: [
+              address,
+              {
+                srcToken: '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+                dstToken: coins[1].id,
+                srcReceiver: address,
+                dstReceiver: address,
+                amount: BigInt(amount),
+                minReturnAmount: BigInt(amount) / 10n ** 9n,
+                flags: 0n,
+              },
+              '0x',
+            ],
+          }),
+        },
+      },
+    })
+  })
+  // Local RPC fixture only, never reach signing.
+  let tokenBalance = 0n
+  let receiptReady = false
+  const ethBalance = toHex(10n ** 18n, { size: 32 })
+  const abi = parseAbi([
+    'function aggregate3((address target, bool allowFailure, bytes callData)[] calls) payable returns ((bool success,bytes returnData)[])',
+  ])
+  const batch = (data: `0x${string}`) => {
+    const {
+      args: [calls],
+    } = decodeFunctionData({ abi, data })
+    return encodeAbiParameters(parseAbiParameters('(bool,bytes)[]'), [
+      calls.map(
+        ({ callData }) =>
+          [
+            true,
+            callData.startsWith('0x4d2301cc')
+              ? ethBalance
+              : toHex(tokenBalance, { size: 32 }),
+          ] as const
+      ),
+    ])
+  }
+  await page.route(/\/eth\/?$/, async route => {
+    const data = route.request().postDataJSON()
+    const answer = ({
+      id,
+      method,
+      params,
+    }: {
+      id: number
+      method: string
+      params?: { data?: `0x${string}` }[]
+    }) => ({
+      jsonrpc: '2.0',
+      id,
+      result:
+        method === 'eth_getBlockByNumber'
+          ? { baseFeePerGas: '0x3b9aca00', transactions: [], number: '0x1' }
+          : method === 'eth_feeHistory'
+            ? {
+                baseFeePerGas: ['0x3b9aca00', '0x3b9aca00'],
+                gasUsedRatio: [0.1],
+                oldestBlock: '0x1',
+                reward: [['0x1']],
+              }
+            : method === 'eth_estimateGas'
+              ? '0x10000'
+              : method === 'eth_getTransactionReceipt'
+                ? receiptReady
+                  ? {
+                      status: '0x1',
+                      gasUsed: '0x5208',
+                      effectiveGasPrice: '0x3b9aca00',
+                      logs: [],
+                      type: '0x2',
+                    }
+                  : null
+                : method === 'eth_call'
+                  ? params?.[0]?.data?.startsWith('0x82ad56cb')
+                    ? batch(params[0].data)
+                    : toHex(tokenBalance, { size: 32 })
+                  : method === 'eth_getBalance'
+                    ? '0xde0b6b3a7640000'
+                    : method === 'eth_gasPrice'
+                      ? '0x3b9aca00'
+                      : method === 'eth_chainId'
+                        ? '0x1'
+                        : '0x0',
+    })
+    await route.fulfill({
+      json: Array.isArray(data) ? data.map(answer) : answer(data),
+    })
+  })
   await page.reload()
-  await page.getByTestId('vault-action-swap').click()
+  const magic = page.getByTestId('magic')
+  const shortcut = page.getByTestId('vault-action-magic')
+  const swap = page.getByTestId('vault-action-swap')
+  await shortcut.waitFor()
+  for (const width of [375, 420]) {
+    await page.setViewportSize({ width, height: 760 })
+    const left = await shortcut.boundingBox()
+    const right = await swap.boundingBox()
+    const end = await page.getByTestId('vault-action-receive').boundingBox()
+    assert.ok(left && right && end)
+    assert.ok(
+      left.x + left.width <= right.x && left.y === right.y && end.y === left.y
+    )
+  }
+  await shortcut.click()
+  await magic.getByPlaceholder('0.00').waitFor()
+  console.log('Magic left of Swap on home, direct entry at popup width OK')
+  const quick = magic.getByRole('button', { name: 'Quick' })
+  assert.equal(await quick.getAttribute('aria-pressed'), 'true')
+  await magic.getByRole('button', { name: 'Extended' }).click()
+  assert.equal(await quick.getAttribute('aria-pressed'), 'false')
+  await quick.click()
+  assert.equal(await magic.locator('select').last().inputValue(), '50')
+  await magic.getByPlaceholder('0.00').fill('0.123456789012345678')
+  const compare = magic.getByText('Compare routes')
+  await magic.locator('textarea').fill('bad')
+  await compare.click()
+  await magic.getByRole('alert').waitFor()
+  await magic.getByText('Top up my wallet').click()
+  await compare.click()
+  await magic.getByText('Your target balance is available.').waitFor()
+  await magic.getByText('Pay an address').click()
+  const recipient = '0x74aab10000000000000000000000000000000001'
+  await magic.locator('textarea').fill(recipient)
+  await compare.click()
+  const start = magic.getByText('Start route')
+  const sendReview = page.getByRole('dialog', { name: /send overview/i })
+  const swapReview = page.getByRole('dialog', { name: /swap overview/i })
+  const scope = 'forge.magic.' + vaultId
+  const reloadMagic = async () => {
+    await page.evaluate(() => chrome.storage.local.remove('persistedView'))
+    await page.reload()
+    await page.getByTestId('vault-action-swap').click()
+    await page.getByRole('tab', { name: /Magic/ }).click()
+    await magic.waitFor()
+  }
+  await start.click()
+  await sendReview.waitFor()
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Sign Transaction' })
+    .and(page.locator(':enabled'))
+    .waitFor({ timeout: 30000 })
+
+  assert.equal(await page.getByTestId('send-form').count(), 0)
+  await reloadMagic()
+  await magic.getByText('Route paused before signing.').waitFor()
+  await magic.getByText(recipient).waitFor()
+  assert.match(await magic.innerText(), /0\.123456789012345678/)
+  await magic.getByText('Clear this task').click()
+  await magic.getByText('Clear this task ?').click()
+  await compare.waitFor()
+  console.log(
+    'Magic direct payment review, invalid recipient and interrupted review OK'
+  )
+  await magic.getByTestId('coin-selector-trigger').click()
+  await page.getByTestId('coin-option-USDC').click()
+  await magic.getByPlaceholder('0.00').fill('100')
+  await compare.click()
+  await start.click()
+  await swapReview.waitFor()
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Sign Transaction' })
+    .and(page.locator(':enabled'))
+    .waitFor({ timeout: 30000 })
+
+  assert.equal(await page.getByTestId('swap-form').count(), 0)
+  assert.match(await swapReview.innerText(), /0\.1005\s*ETH/)
+  // Simulate a resumed broadcast in the disposable session only. No passwords,
+  // signatures, live RPC or production hooks in the extension.
+  const simulateBroadcast = async (digit: string) => {
+    const entry = await worker.evaluate(
+      async key => (await chrome.storage.session.get(key))[key],
+      scope
+    )
+    assert.equal(entry.phase, 'review')
+    await worker.evaluate(
+      ({ key, entry }) => chrome.storage.session.set({ [key]: entry }),
+      {
+        key: scope,
+        entry: {
+          ...entry,
+          phase: 'waiting',
+          id: 'test-' + digit,
+          leg: { ...entry.leg, hashes: ['0x' + digit.repeat(64)] },
+        },
+      }
+    )
+    await reloadMagic()
+    return entry
+  }
+  const trade = await simulateBroadcast('1')
+  assert.equal(trade.leg.input, '100500000000000000')
+  assert.equal(trade.leg.credit.expected, '100500000')
+  const waiting = magic.getByText(/Checking network confirmation/)
+  await waiting.waitFor()
+  const hasMotion = () =>
+    magic
+      .locator('header')
+      .evaluate(header =>
+        header
+          .getAnimations({ subtree: true })
+          .some(a => a.playState === 'running')
+      )
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  assert.equal(await hasMotion(), true)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  assert.equal(await hasMotion(), false)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  tokenBalance = 100500000n
+  receiptReady = true
+  await sendReview.waitFor({ timeout: 15000 })
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Sign Transaction' })
+    .and(page.locator(':enabled'))
+    .waitFor({ timeout: 30000 })
+
+  receiptReady = false
+  const payment = await simulateBroadcast('2')
+  assert.equal(payment.leg.input, '100000000')
+  assert.equal(payment.goal.address, recipient)
+  assert.equal(payment.history.length, 1)
+  await waiting.waitFor()
+  assert.equal(await hasMotion(), true)
+  await magic.getByText('Transaction hash', { exact: true }).click()
+  await magic.getByText('0x' + '2'.repeat(64), { exact: true }).waitFor()
+  assert.equal(await magic.getByTestId('magic-total').count(), 0)
+  receiptReady = true
+  const total = magic.getByTestId('magic-total')
+  await total.waitFor({ timeout: 12000 })
+  assert.equal(await hasMotion(), false)
+  assert.match(await total.innerText(), /\$0\.042\s*·\s*0\.042%/)
+  assert.equal(await magic.locator('details[open]').count(), 0)
+  await magic.getByText(/Route details/).click()
+  await magic
+    .getByText(/Fees and transaction hashes/)
+    .last()
+    .click()
+  await magic.getByText('Tx · 0x' + '2'.repeat(64)).waitFor()
+  await magic.getByText('New route').click()
+  await compare.waitFor()
+  console.log(
+    'Magic wallet picker, buffered swap, automatic payment review and collapsed cost receipt OK'
+  )
+  await page.getByRole('tab', { name: /Market/i }).click()
   await page.getByTestId('advanced-swap-settings').click()
   for (const label of [
     'Slippage Tolerance',

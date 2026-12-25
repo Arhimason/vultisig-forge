@@ -73,6 +73,9 @@ class ForgeTests(unittest.TestCase):
             "0004-clean-settings",
             "0005-lazy-defi",
             "0006-extended-password-cache",
+            "0007-skip-transfer-checkboxes",
+            "0008-solana-swap-quotes",
+            "0009-magic-payments",
         ])
 
     def test_patch_conflict_records_first_failure(self):

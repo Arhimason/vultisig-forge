@@ -1,0 +1,31 @@
+diff --git a/node_modules/@vultisig/core-chain/dist/swap/general/lifi/api/getLifiSwapQuote.js b/node_modules/@vultisig/core-chain/dist/swap/general/lifi/api/getLifiSwapQuote.js
+index 8f56c5d..dbc8449 100644
+--- a/node_modules/@vultisig/core-chain/dist/swap/general/lifi/api/getLifiSwapQuote.js
++++ b/node_modules/@vultisig/core-chain/dist/swap/general/lifi/api/getLifiSwapQuote.js
+@@ -76,7 +76,7 @@ export const getLifiSwapQuote = async ({ amount, affiliateBps, lifiAffiliateConf
+     // transaction blob won't include the creation instruction in that case, which
+     // causes the simulation to revert with custom program error 0x17. We check
+     // and inject the instruction before returning the quote data.
+-    if (chainKind === 'solana' && toToken !== chainFeeCoin[transfer.to.chain].ticker) {
++    if (chainKind === 'solana' && transfer.to.chain === transfer.from.chain && toToken !== chainFeeCoin[transfer.to.chain].ticker) {
+         const rawData = shouldBePresent(data);
+         const { gasCosts, feeCosts } = estimate;
+         const [networkFee] = shouldBePresent(gasCosts);
+diff --git a/node_modules/@vultisig/core-chain/dist/swap/general/swapkit/api/getSwapKitQuote.js b/node_modules/@vultisig/core-chain/dist/swap/general/swapkit/api/getSwapKitQuote.js
+index 5b540dc..b4f11d4 100644
+--- a/node_modules/@vultisig/core-chain/dist/swap/general/swapkit/api/getSwapKitQuote.js
++++ b/node_modules/@vultisig/core-chain/dist/swap/general/swapkit/api/getSwapKitQuote.js
+@@ -299,7 +299,12 @@ const getSwapKitSwapFees = (fees, from, to, routeProvider, fromMetadata, toMetad
+         if (!fee.asset) {
+             throw new SwapKitFeeShapeError(`SwapKit ${type} fee is missing its asset.`);
+         }
+-        const candidate = candidates.find(({ asset, coin, metadata }) => asset === fee.asset.toLowerCase() && matchesSwapKitFeeChain(fee.chain, coin.chain, metadata));
++        // NEAR labels its service fee by protocol, but charges the Solana input asset.
++        // Match the complete asset exactly: SPL mint addresses are case-sensitive.
++        const nearSourceFee = from.chain === Chain.Solana && routeProvider === 'NEAR' &&
++            type === 'service' && fee.chain === 'NEAR' && fee.protocol === 'NEAR' &&
++            fee.asset === toSwapKitAsset(from, fromMetadata);
++        const candidate = nearSourceFee ? { coin: from } : candidates.find(({ asset, coin, metadata }) => asset === fee.asset.toLowerCase() && matchesSwapKitFeeChain(fee.chain, coin.chain, metadata));
+         if (!candidate) {
+             throw new SwapKitFeeShapeError(`SwapKit ${type} fee uses unsupported asset ${fee.asset}.`);
+         }

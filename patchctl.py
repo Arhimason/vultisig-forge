@@ -13,6 +13,7 @@ SDK = Path("node_modules/@vultisig/core-chain")
 SDK_FILES = [
     SDK / "dist/swap/native/limitSwapMemo.js",
     SDK / "dist/swap/quote/findSwapQuote.js",
+    SDK / "dist/swap/general/lifi/api/getLifiSwapQuote.js",
     SDK / "dist/swap/general/swapkit/api/getSwapKitQuote.js",
 ]
 

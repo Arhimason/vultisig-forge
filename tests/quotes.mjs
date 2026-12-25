@@ -46,12 +46,19 @@ const solUsdc = token(
   6,
   'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 )
+const bscUsdt = token(
+  coin('BSC', evm),
+  'USDT',
+  18,
+  '0x55d398326f99059fF775485246999027B3197955'
+)
 const ltc = coin('Litecoin', base58(48, 'ltc'))
 const trx = coin('Tron', base58(65, 'trx'))
 const pairs = [
   [sol, ltc, 100000000n],
   [arb, usdc, 100n * 10n ** 18n],
   [sol, solUsdc, 10n ** 9n],
+  [solUsdc, bscUsdt, 100n * 10n ** 6n],
   [sol, arb, 10n ** 9n],
   [eth, ltc, 10n ** 17n],
   [trx, ltc, 500n * 10n ** 6n],

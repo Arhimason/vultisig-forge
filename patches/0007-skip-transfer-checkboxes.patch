@@ -1,0 +1,108 @@
+diff --git a/core/ui/mpc/keysign/join/JoinKeysignVerifyStep.tsx b/core/ui/mpc/keysign/join/JoinKeysignVerifyStep.tsx
+index 1bf8a41..c8da1aa 100644
+--- a/core/ui/mpc/keysign/join/JoinKeysignVerifyStep.tsx
++++ b/core/ui/mpc/keysign/join/JoinKeysignVerifyStep.tsx
+@@ -5,6 +5,7 @@ import { JoinKeysignQbtcClaimVerify } from '@core/ui/mpc/keysign/join/JoinKeysig
+ import { JoinKeysignButton } from '@core/ui/mpc/keysign/join/tx/JoinKeysignButton'
+ import { JoinKeysignTransactionVerify } from '@core/ui/mpc/keysign/join/tx/JoinKeysignTransactionVerify'
+ import { useCoreViewState } from '@core/ui/navigation/hooks/useCoreViewState'
++import { useCore } from '@core/ui/state/core'
+ import { MatchRecordUnion } from '@lib/ui/base/MatchRecordUnion'
+ import { VStack } from '@lib/ui/layout/Stack'
+ import { PageContent } from '@lib/ui/page/PageContent'
+@@ -21,6 +22,7 @@ import { useTranslation } from 'react-i18next'
+  * the device refuses to sign shows why, and the user cannot join.
+  */
+ export const JoinKeysignVerifyStep = ({ onFinish }: OnFinishProp) => {
++  const { client } = useCore()
+   const { t } = useTranslation()
+   const [{ keysignMsg }] = useCoreViewState<'joinKeysign'>()
+ 
+@@ -54,6 +56,7 @@ export const JoinKeysignVerifyStep = ({ onFinish }: OnFinishProp) => {
+             ) : (
+               <JoinKeysignTransactionVerify
+                 value={payload}
++                showSendTerms={client !== 'extension'}
+                 onFinish={onFinish}
+               />
+             ),
+diff --git a/core/ui/mpc/keysign/join/tx/JoinKeysignTransactionVerify.tsx b/core/ui/mpc/keysign/join/tx/JoinKeysignTransactionVerify.tsx
+index 5162e9e..4c4083e 100644
+--- a/core/ui/mpc/keysign/join/tx/JoinKeysignTransactionVerify.tsx
++++ b/core/ui/mpc/keysign/join/tx/JoinKeysignTransactionVerify.tsx
+@@ -53,7 +53,8 @@ const TermItem = styled(Checkbox)`
+ export const JoinKeysignTransactionVerify = ({
+   value,
+   onFinish,
+-}: ValueProp<KeysignPayload> & OnFinishProp) => {
++  showSendTerms = true,
++}: ValueProp<KeysignPayload> & OnFinishProp & { showSendTerms?: boolean }) => {
+   const { t } = useTranslation()
+ 
+   // Ahead of every other reading: a Kamino transaction carries no memo and no
+@@ -80,7 +81,11 @@ export const JoinKeysignTransactionVerify = ({
+   // neither, and a transaction this device cannot read has nothing to confirm.
+   const terms = limitOrder
+     ? [t('swap_limit_confirm')]
+-    : lp || isSwap || limitOrderCancel || !('unrelated' in kamino)
++    : !showSendTerms ||
++        lp ||
++        isSwap ||
++        limitOrderCancel ||
++        !('unrelated' in kamino)
+       ? []
+       : sendTerms.map(term => t(term))
+   const [termsAccepted, setTermsAccepted] = useState<boolean[]>(
+diff --git a/core/ui/vault/send/verify/SendVerify.tsx b/core/ui/vault/send/verify/SendVerify.tsx
+index c7ce882..ba97614 100644
+--- a/core/ui/vault/send/verify/SendVerify.tsx
++++ b/core/ui/vault/send/verify/SendVerify.tsx
+@@ -1,4 +1,5 @@
+ import { getChainDisplayName } from '@core/ui/chain/metadata/getChainDisplayName'
++import { useCore } from '@core/ui/state/core'
+ import { HStack, VStack } from '@lib/ui/layout/Stack'
+ import { Spinner } from '@lib/ui/loaders/Spinner'
+ import { OnBackProp } from '@lib/ui/props'
+@@ -63,6 +64,7 @@ const Memo = styled.span`
+  * still here — memo, destination tag, fee settings — laid out as the sheet.
+  */
+ export const SendVerify: FC<OnBackProp> = ({ onBack }) => {
++  const { client } = useCore()
+   const { t } = useTranslation()
+   const { name } = useCurrentVault()
+   const [receiver] = useSendReceiver()
+@@ -126,7 +128,7 @@ export const SendVerify: FC<OnBackProp> = ({ onBack }) => {
+       title={t('send_overview')}
+       onClose={onBack}
+       keysignPayloadQuery={keysignPayloadQuery}
+-      terms={translatedTerms}
++      terms={client === 'extension' ? undefined : translatedTerms}
+       toAddressLabel={addressLabel}
+       disabledMessage={getSendMemoError({ chain: coin.chain, memo, t })}
+     >
+diff --git a/core/ui/vault/swap/verify/SwapVerify/index.tsx b/core/ui/vault/swap/verify/SwapVerify/index.tsx
+index a4f45c2..6b46243 100644
+--- a/core/ui/vault/swap/verify/SwapVerify/index.tsx
++++ b/core/ui/vault/swap/verify/SwapVerify/index.tsx
+@@ -1,3 +1,4 @@
++import { useCore } from '@core/ui/state/core'
+ import { VStack } from '@lib/ui/layout/Stack'
+ import { OnBackProp } from '@lib/ui/props'
+ import { MatchQuery } from '@lib/ui/query/components/MatchQuery'
+@@ -42,6 +43,7 @@ type SwapVerifyProps = {
+  * payout, the fee breakdown, an external recipient — laid out as the sheet.
+  */
+ export const SwapVerify = ({ swapQuote, onBack }: SwapVerifyProps) => {
++  const { client } = useCore()
+   const { t } = useTranslation()
+   const [fromCoinKey] = useSwapFromCoin()
+   const [toCoinKey] = useSwapToCoin()
+@@ -70,7 +72,7 @@ export const SwapVerify = ({ swapQuote, onBack }: SwapVerifyProps) => {
+       title={t('swap_overview')}
+       onClose={onBack}
+       keysignPayloadQuery={keysignPayloadQuery}
+-      terms={translatedTerms}
++      terms={client === 'extension' ? undefined : translatedTerms}
+       swapQuote={swapQuote}
+     >
+       <SwapReviewCards

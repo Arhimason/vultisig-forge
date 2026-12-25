@@ -1,0 +1,2461 @@
+diff --git a/core/ui/navigation/CoreView.ts b/core/ui/navigation/CoreView.ts
+index beef1fc..cb07912 100644
+--- a/core/ui/navigation/CoreView.ts
++++ b/core/ui/navigation/CoreView.ts
+@@ -97,6 +97,7 @@ export type CoreView =
+         amount?: bigint
+         destinationTag?: string
+         memo?: string
++        magicPayment?: { asset: string; amount: string; address: string }
+         skipToVerify?: boolean
+         /** TON jetton sends: pay the fee in the jetton through the relay. Unset means "decide from the TON balance". */
+         tonGasless?: boolean
+@@ -126,6 +127,7 @@ export type CoreView =
+   | {
+       id: 'swap'
+       state: {
++        magic?: boolean
+         fromCoin?: CoinKey
+         toCoin?: CoinKey
+         fromAmount?: bigint
+diff --git a/core/ui/vault/components/PrimaryActions.styled.tsx b/core/ui/vault/components/PrimaryActions.styled.tsx
+index 9497792..af1be2c 100644
+--- a/core/ui/vault/components/PrimaryActions.styled.tsx
++++ b/core/ui/vault/components/PrimaryActions.styled.tsx
+@@ -16,6 +16,13 @@ export const ActionsWrapper = styled(HStack)`
+   gap: 20px;
+   padding-inline: 24px;
+ 
++  @media (max-width: 460px) {
++    &:has([data-testid='vault-action-magic']) {
++      padding-inline: 0;
++      gap: clamp(6px, calc((100% - 260px) / 4), 16px);
++    }
++  }
++
+   @media (max-width: 400px) {
+     gap: 12px;
+     padding-inline: 0;
+diff --git a/core/ui/vault/components/SwapPrompt.tsx b/core/ui/vault/components/SwapPrompt.tsx
+index 353315f..b215d43 100644
+--- a/core/ui/vault/components/SwapPrompt.tsx
++++ b/core/ui/vault/components/SwapPrompt.tsx
+@@ -2,6 +2,7 @@ import { useCoreNavigate } from '@core/ui/navigation/hooks/useCoreNavigate'
+ import { useCore } from '@core/ui/state/core'
+ import { ArrowsRotateCenterIcon } from '@lib/ui/icons/ArrowsRotateCenterIcon'
+ import { StationArrowsRotateCenterIcon } from '@lib/ui/icons/StationFigmaIcons'
++import { WandSparklesIcon } from '@lib/ui/icons/WandSparklesIcon'
+ import { VStack } from '@lib/ui/layout/Stack'
+ import { Text } from '@lib/ui/text'
+ import { useTranslation } from 'react-i18next'
+@@ -21,17 +22,20 @@ export const SwapPrompt = (state: CoreViewState<'swap'>) => {
+     <VStack alignItems="center" gap={8}>
+       <PrimaryActionWrapper
+         $isExtension={isExtension}
+-        data-testid="vault-action-swap"
++        data-testid={state.magic ? 'vault-action-magic' : 'vault-action-swap'}
++        aria-label={state.magic ? 'Magic' : t('swap')}
+         onClick={() => navigate({ id: 'swap', state })}
+       >
+-        {isExtension || iconStyle === 'station' ? (
++        {state.magic ? (
++          <WandSparklesIcon />
++        ) : isExtension || iconStyle === 'station' ? (
+           <StationArrowsRotateCenterIcon />
+         ) : (
+           <ArrowsRotateCenterIcon />
+         )}
+       </PrimaryActionWrapper>
+       <Text color="shyExtra" size={12}>
+-        {t('swap')}
++        {state.magic ? 'Magic' : t('swap')}
+       </Text>
+     </VStack>
+   )
+diff --git a/core/ui/vault/components/VaultPrimaryActions/index.tsx b/core/ui/vault/components/VaultPrimaryActions/index.tsx
+index 520d5e3..fecd839 100644
+--- a/core/ui/vault/components/VaultPrimaryActions/index.tsx
++++ b/core/ui/vault/components/VaultPrimaryActions/index.tsx
+@@ -1,3 +1,4 @@
++import { useCore } from '@core/ui/state/core'
+ import { SendPrompt } from '@core/ui/vault/send/SendPrompt'
+ import { banxaSupportedChains } from '@vultisig/core-chain/banxa'
+ import { Chain } from '@vultisig/core-chain/Chain'
+@@ -25,6 +26,7 @@ export const VaultPrimaryActions = ({
+   onReceive,
+   showDepositAction = true,
+ }: VaultPrimaryActionsProps) => {
++  const { client } = useCore()
+   const coins = usePortfolioVaultCoins()
+   const swapEnabledChainsForVault = useSwapEnabledChainsForVault()
+ 
+@@ -55,6 +57,9 @@ export const VaultPrimaryActions = ({
+ 
+   return (
+     <ActionsWrapper>
++      {client === 'extension' && !potentialCoin && swapCoin && (
++        <SwapPrompt fromCoin={swapCoin} magic />
++      )}
+       {swapCoin && <SwapPrompt fromCoin={swapCoin} />}
+       <SendPrompt coin={sendCoin} />
+       {buyCoin && <BuyPrompt coin={buyCoin} />}
+diff --git a/core/ui/vault/send/components/SendCoinInput.tsx b/core/ui/vault/send/components/SendCoinInput.tsx
+index a31fdd8..a57cd8b 100644
+--- a/core/ui/vault/send/components/SendCoinInput.tsx
++++ b/core/ui/vault/send/components/SendCoinInput.tsx
+@@ -26,7 +26,12 @@ import { useSendFormFieldState } from '../state/formFields'
+ import { ChainOption } from './ChainOption'
+ import { SendCoinInputField } from './SendCoinInputField'
+ 
+-export const SendCoinInput: FC<InputProps<CoinKey>> = ({ value, onChange }) => {
++export const SendCoinInput: FC<
++  InputProps<CoinKey> & {
++    direction?: 'from' | 'to'
++    includeCoin?: (coin: CoinKey) => boolean
++  }
++> = ({ value, onChange, direction, includeCoin }) => {
+   const [hasUserSelectedCoin, setHasUserSelectedCoin] = useState(false)
+   const [isCoinModalOpen, setIsCoinModalOpen] = useState(false)
+   const [isChainModalOpen, setIsChainModalOpen] = useState(false)
+@@ -39,7 +44,9 @@ export const SendCoinInput: FC<InputProps<CoinKey>> = ({ value, onChange }) => {
+   const chainSummaries = useChainSummaries()
+   const chainOptions = useFrozenChainOrder({
+     items: sortByChainBalance({
+-      items: coins.filter(isFeeCoin),
++      items: coins.filter(
++        c => isFeeCoin(c) && (!includeCoin || includeCoin(c))
++      ),
+       chainSummaries: chainSummaries.data,
+     }),
+     isOpen: isChainModalOpen,
+@@ -57,6 +64,7 @@ export const SendCoinInput: FC<InputProps<CoinKey>> = ({ value, onChange }) => {
+     <Opener
+       renderOpener={({ onOpen }) => (
+         <SendCoinInputField
++          direction={direction}
+           value={{ ...value, ...pick(coin, ['logo', 'ticker']) }}
+           onChainClick={() => {
+             onOpen()
+@@ -115,7 +123,11 @@ export const SendCoinInput: FC<InputProps<CoinKey>> = ({ value, onChange }) => {
+                 }
+                 setIsCoinModalOpen(false)
+               }}
+-              options={sortedSwapCoinsForChain}
++              options={
++                includeCoin
++                  ? sortedSwapCoinsForChain.filter(includeCoin)
++                  : sortedSwapCoinsForChain
++              }
+             />
+           )}
+           {isChainModalOpen && (
+diff --git a/core/ui/vault/send/components/SendCoinInputField/index.tsx b/core/ui/vault/send/components/SendCoinInputField/index.tsx
+index c85c3c7..14d12fd 100644
+--- a/core/ui/vault/send/components/SendCoinInputField/index.tsx
++++ b/core/ui/vault/send/components/SendCoinInputField/index.tsx
+@@ -14,12 +14,14 @@ import { CoinBalance } from '../CoinBalance'
+ type CoinInputContainerProps = ValueProp<
+   Pick<Coin, 'id' | 'chain' | 'logo' | 'ticker'>
+ > & {
++  direction?: 'from' | 'to'
+   onChainClick: () => void
+   onCoinClick: () => void
+ }
+ 
+ export const SendCoinInputField = ({
+   value,
++  direction = 'from',
+   onChainClick,
+   onCoinClick,
+ }: CoinInputContainerProps) => {
+@@ -31,7 +33,7 @@ export const SendCoinInputField = ({
+       <HStack justifyContent="space-between" alignItems="center">
+         <HStack gap={6} alignItems="center">
+           <Text size={12} color="shy">
+-            {t('from')}
++            {t(direction)}
+           </Text>
+           <HStack gap={4} alignItems="center">
+             <ChainEntityIcon
+diff --git a/core/ui/vault/send/verify/SendVerify.tsx b/core/ui/vault/send/verify/SendVerify.tsx
+index ba97614..672de5c 100644
+--- a/core/ui/vault/send/verify/SendVerify.tsx
++++ b/core/ui/vault/send/verify/SendVerify.tsx
+@@ -1,4 +1,5 @@
+ import { getChainDisplayName } from '@core/ui/chain/metadata/getChainDisplayName'
++import { useCoreViewState } from '@core/ui/navigation/hooks/useCoreViewState'
+ import { useCore } from '@core/ui/state/core'
+ import { HStack, VStack } from '@lib/ui/layout/Stack'
+ import { Spinner } from '@lib/ui/loaders/Spinner'
+@@ -41,6 +42,8 @@ import { KeysignFeeAmount } from '../../../mpc/keysign/tx/FeeAmount'
+ import { useAddressBookNameForAddress } from '../../hooks/useAddressBookNameForAddress'
+ import { useVaultNameForAddress } from '../../hooks/useVaultNameForAddress'
+ import { useCurrentVault } from '../../state/currentVault'
++import { useMagicCopy } from '../../swap/magic/copy'
++import { key, matchesPayment } from '../../swap/magic/plan'
+ import { useSendKeysignPayloadQuery } from '../keysignPayload/query'
+ import { getSendMemoError } from '../memo/sendMemoSupport'
+ import { useSender } from '../sender/hooks/useSender'
+@@ -93,6 +96,17 @@ export const SendVerify: FC<OnBackProp> = ({ onBack }) => {
+   })
+   const translatedTerms = sendTerms.map(term => t(term))
+   const [amount] = useSendAmount()
++  const [{ magicPayment }] = useCoreViewState<'send'>()
++  const magic = useMagicCopy()
++  const changed =
++    magicPayment &&
++    (!!memo ||
++      destinationTag != null ||
++      !matchesPayment(
++        magicPayment,
++        { asset: key(coin), address: receiver, amount: String(amount) },
++        keysignPayloadQuery.data
++      ))
+ 
+   const feeSettingsChain: FeeSettingsChain | null = isOneOf(
+     coin.chain,
+@@ -130,7 +144,11 @@ export const SendVerify: FC<OnBackProp> = ({ onBack }) => {
+       keysignPayloadQuery={keysignPayloadQuery}
+       terms={client === 'extension' ? undefined : translatedTerms}
+       toAddressLabel={addressLabel}
+-      disabledMessage={getSendMemoError({ chain: coin.chain, memo, t })}
++      disabledMessage={
++        changed
++          ? magic.changed
++          : getSendMemoError({ chain: coin.chain, memo, t })
++      }
+     >
+       <ReviewAmountHeadline
+         coin={coin}
+diff --git a/core/ui/vault/swap/form/SwapForm.tsx b/core/ui/vault/swap/form/SwapForm.tsx
+index 1d3ffd6..edd6555 100644
+--- a/core/ui/vault/swap/form/SwapForm.tsx
++++ b/core/ui/vault/swap/form/SwapForm.tsx
+@@ -1,25 +1,38 @@
+ import { PageHeaderBackButton } from '@core/ui/flow/PageHeaderBackButton'
++import { useCoreViewState } from '@core/ui/navigation/hooks/useCoreViewState'
++import { useCore } from '@core/ui/state/core'
+ import { Tab, Tabs } from '@lib/ui/base/Tabs'
+ import { UnstyledButton } from '@lib/ui/buttons/UnstyledButton'
+ import { hStack } from '@lib/ui/layout/Stack'
+ import { PageHeader } from '@lib/ui/page/PageHeader'
+ import { ChildrenProp, IsActiveProp, OnFinishProp } from '@lib/ui/props'
+ import { Text } from '@lib/ui/text'
+-import { FC, useState } from 'react'
++import { getVaultId } from '@vultisig/core-mpc/vault/Vault'
++import { FC, lazy, Suspense, useState } from 'react'
+ import { useTranslation } from 'react-i18next'
+ import styled, { css } from 'styled-components'
+ 
++import { useCurrentVault } from '../../state/currentVault'
+ import { RefreshSwap } from '../components/RefreshSwap'
+ import { AdvancedSwapSettings } from './advanced/AdvancedSwapSettings'
+ import { LimitSwapForm } from './LimitSwapForm'
+ import { MarketSwapForm } from './MarketSwapForm'
+ import { SwapFlowResult } from './swapFlowResult'
+ 
+-type SwapMode = 'market' | 'limit'
++const Magic = lazy(() =>
++  import('../magic/Magic').then(m => ({ default: m.Magic }))
++)
++
++type SwapMode = 'market' | 'limit' | 'magic'
+ 
+ export const SwapForm: FC<OnFinishProp<SwapFlowResult>> = ({ onFinish }) => {
++  const vault = useCurrentVault()
++  const { client } = useCore()
+   const { t } = useTranslation()
+-  const [swapMode, setSwapMode] = useState<SwapMode>('market')
++  const [{ magic }] = useCoreViewState<'swap'>()
++  const [swapMode, setSwapMode] = useState<SwapMode>(
++    client === 'extension' && magic ? 'magic' : 'market'
++  )
+   const showAdvancedSettings = swapMode === 'market'
+ 
+   const tabs: Tab<SwapMode>[] = [
+@@ -41,11 +54,23 @@ export const SwapForm: FC<OnFinishProp<SwapFlowResult>> = ({ onFinish }) => {
+     },
+   ]
+ 
++  if (client === 'extension') {
++    tabs.push({
++      value: 'magic',
++      label: '✦ Magic',
++      renderContent: () => (
++        <Suspense fallback={null}>
++          <Magic key={getVaultId(vault)} />
++        </Suspense>
++      ),
++    })
++  }
++
+   return (
+     <>
+       <PageHeader
+         primaryControls={<PageHeaderBackButton />}
+-        secondaryControls={<RefreshSwap />}
++        secondaryControls={swapMode === 'magic' ? null : <RefreshSwap />}
+         title={t('swap')}
+         hasBorder
+       />
+diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
+new file mode 100644
+index 0000000..e9c5df7
+--- /dev/null
++++ b/core/ui/vault/swap/magic/Magic.tsx
+@@ -0,0 +1,968 @@
++import { Button } from '@lib/ui/buttons/Button'
++import { borderRadius } from '@lib/ui/css/borderRadius'
++import { SendIcon } from '@lib/ui/icons/SendIcon'
++import { SparkleIcon } from '@lib/ui/icons/SparkleIcon'
++import { WalletIcon } from '@lib/ui/icons/WalletIcon'
++import { PageContent } from '@lib/ui/page/PageContent'
++import { getColor } from '@lib/ui/theme/getters'
++import { Chain } from '@vultisig/core-chain/Chain'
++import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
++import { areEqualCoins } from '@vultisig/core-chain/coin/Coin'
++import { toKeysignLibType } from '@vultisig/core-mpc/types/utils/libType'
++import { getVaultId } from '@vultisig/core-mpc/vault/Vault'
++import { useEffect, useEffectEvent, useRef, useState } from 'react'
++import { useTranslation } from 'react-i18next'
++import styled, { keyframes } from 'styled-components'
++
++import { useCoinPricesQuery } from '../../../chain/coin/price/queries/useCoinPricesQuery'
++import { useAssertWalletCore } from '../../../chain/providers/WalletCoreProvider'
++import { getSendFeeEstimateWithTronMemo } from '../../../mpc/keysign/fee/tronMemoFee'
++import { SendCoinInput } from '../../send/components/SendCoinInput'
++import { SendInputContainer } from '../../send/components/SendInputContainer'
++import {
++  validateSendForm,
++  validateSendReceiver,
++} from '../../send/form/validateSendForm'
++import { InternalSendFormFieldsStateProvider } from '../../send/state/formFields'
++import {
++  useCurrentVault,
++  useCurrentVaultNullablePublicKey,
++} from '../../state/currentVault'
++import { usePortfolioVaultCoins } from '../../state/currentVaultCoins'
++import { useMagicCopy } from './copy'
++import { Asset, display, key, parseAmount, usd } from './plan'
++import { deadline, readBalance, search } from './portfolio'
++import { label, Receipt } from './Receipt'
++import { Review, ReviewInput } from './Review'
++import { changePending, Goal, Leg, Pending, readPending } from './session'
++import { track } from './track'
++
++type Result = Awaited<ReturnType<typeof search>>
++
++export function Magic() {
++  const c = useMagicCopy()
++  const { t } = useTranslation()
++  const vault = useCurrentVault()
++  const walletCore = useAssertWalletCore()
++  const scope = 'forge.magic.' + getVaultId(vault)
++  const coins = usePortfolioVaultCoins().filter(
++    coin => !coin.isHidden && coin.address
++  )
++  const prices = useCoinPricesQuery({ coins, fiatCurrency: 'usd' })
++  const [review, setReview] =
++    useState<Pick<ReviewInput, 'entry' | 'step' | 'from'>>()
++  const [pending, setPending] = useState<Pending>()
++  const [loaded, setLoaded] = useState(false)
++  const [goal, setGoal] = useState<Goal>({
++    asset: coins[0] ? key(coins[0]) : '',
++    address: '',
++    value: '',
++    pay: true,
++    excluded: [],
++    deep: false,
++    bps: 50,
++  })
++  const target = coins.find(coin => key(coin) === goal.asset)
++  const publicKey = useCurrentVaultNullablePublicKey(
++    target?.chain ?? coins[0]?.chain ?? Chain.Ethereum
++  )
++  const [result, setResult] = useState<Result>()
++  const [selected, select] = useState(0)
++  const status = useRef<HTMLDivElement>(null)
++  const [opening, setOpening] = useState(false)
++  const [busy, setBusy] = useState(false)
++  const [count, setCount] = useState(0)
++  const [error, setError] = useState('')
++  const [confirm, setConfirm] = useState(false)
++  const controller = useRef<AbortController | null>(null)
++  const amount = target ? parseAmount(goal.value, target.decimals) : 0n
++  const address = goal.address.trim()
++  const plan = result?.plans[selected]
++  const next = plan?.steps[0]
++  const waiting = pending?.phase === 'waiting' && !error
++  const credit = pending?.leg?.credit
++  const creditCoin = coins.find(a => key(a) === credit?.asset)
++  useEffect(() => {
++    if (result || busy || pending || error)
++      status.current?.scrollIntoView({ block: 'start' })
++  }, [result, busy, pending, error])
++
++  useEffect(() => {
++    let active = true
++    readPending(scope)
++      .then(entry => {
++        if (!active) return
++        if (entry) {
++          setGoal(entry.goal)
++          setPending(entry)
++        }
++        setLoaded(true)
++      })
++      .catch(() => setError(c.error))
++    return () => {
++      active = false
++      controller.current?.abort()
++    }
++  }, [scope, c.error])
++
++  function edit(change: Partial<Goal>) {
++    setGoal({ ...goal, ...change })
++    setResult(undefined)
++    setError('')
++    select(0)
++  }
++  function update(entry?: Pending) {
++    setReview(undefined)
++    setPending(entry)
++    setResult(undefined)
++    setConfirm(false)
++    setError('')
++  }
++  async function save(prev: Pending | undefined, entry?: Pending) {
++    if (!(await changePending(scope, prev?.id, entry))) throw Error('session')
++    update(entry)
++  }
++  function fail() {
++    setReview(undefined)
++    setError(c.session)
++  }
++  async function clear() {
++    await save(pending)
++    if (pending?.phase === 'done') edit({ value: '', address: '' })
++  }
++  async function run(resume?: Pending) {
++    if (!target || !amount || busy) return
++    const task = new AbortController()
++    controller.current = task
++    setError('')
++    setResult(undefined)
++    select(0)
++    setCount(0)
++    setBusy(true)
++    try {
++      if (goal.pay) {
++        const same = isChainOfKind(target.chain, 'evm')
++          ? target.address.toLowerCase() === address.toLowerCase()
++          : target.address === address
++        const invalid = validateSendReceiver({
++          receiverAddress: address,
++          chain: target.chain,
++          senderAddress: target.address,
++          walletCore,
++          t,
++        })
++        if (same || invalid) {
++          setError(invalid || t('send_receiver_address_same_as_sender'))
++          return
++        }
++      }
++      const value = await search({
++        ...goal,
++        coins,
++        target,
++        amount,
++        prices: prices.data ?? {},
++        signal: task.signal,
++        progress: setCount,
++        estimateSend: () =>
++          getSendFeeEstimateWithTronMemo({
++            coin: target,
++            receiver: address,
++            amount,
++            vaultId: getVaultId(vault),
++            localPartyId: vault.localPartyId,
++            publicKey,
++            libType: toKeysignLibType(vault),
++            walletCore,
++            hexPublicKeyOverride: publicKey ? undefined : vault.publicKeyMldsa,
++          }),
++      })
++      if (task.signal.aborted) return
++      if (!resume) {
++        setResult(value)
++        return
++      }
++      // A different RPC may still be behind the one which observed the credit.
++      const last = resume.history[resume.history.length - 1]
++      const observed =
++        last?.credit && value.assets.find(a => key(a) === last.credit?.asset)
++      if (
++        last?.credit &&
++        observed &&
++        last.balanceAfter &&
++        observed.balance < BigInt(last.balanceAfter)
++      ) {
++        setError(c.changed)
++        return
++      }
++      if (!value.plans.length) {
++        setError(c.none)
++        return
++      }
++      await prepare(value, 0, task, resume)
++    } catch {
++      if (!task.signal.aborted) setError(c.error)
++    } finally {
++      if (controller.current === task) setBusy(false)
++    }
++  }
++
++  async function prepare(
++    value: Result,
++    index: number,
++    task: AbortController,
++    prev?: Pending
++  ) {
++    const step = value.plans[index].steps[0]
++    const { dest, fee, sendGas, assets } = value
++    const history = prev?.history ?? []
++    const baseUsd =
++      prev?.baseUsd ?? usd(dest, goal.pay ? amount : amount - dest.balance)
++    const base = { goal, history, baseUsd, id: crypto.randomUUID() }
++    if (!step && !goal.pay) {
++      await save(prev, { ...base, phase: 'done' })
++      return
++    }
++    const from = step?.from ?? dest
++    const gas = assets.find(a => a.chain === from.chain && !a.id)
++    if (!gas) throw Error()
++    if (step) {
++      if (
++        !step.quote ||
++        step.quote.requestedAmount !== step.input ||
++        step.quote.expiresAt <= Date.now() ||
++        history.length >= 12
++      ) {
++        setError(c.changed)
++        return
++      }
++    } else {
++      const errors = validateSendForm(
++        {
++          coin: dest,
++          senderAddress: dest.address,
++          receiverAddress: address,
++          amount,
++        },
++        {
++          balance: dest.balance,
++          nativeBalance: fee.balance,
++          fee: sendGas,
++          walletCore,
++          t,
++        }
++      )
++      const message = Object.values(errors).find(Boolean)
++      if (message) {
++        setError(message)
++        return
++      }
++    }
++    const unit = (a: Asset) => ({
++      asset: key(a),
++      chain: a.chain,
++      ticker: a.ticker,
++      price: a.price,
++      decimals: a.decimals,
++    })
++    const leg: Leg = {
++      from: unit(from),
++      gas: unit(gas),
++      input: String(step?.input ?? amount),
++      sender: from.address,
++      kind: step?.kind ?? 'send',
++      provider: step?.provider,
++      hashes: [],
++      credit: step
++        ? {
++            ...unit(step.to),
++            before: String(step.to.balance),
++            expected: String(step.output),
++          }
++        : undefined,
++    }
++    const entry = { ...base, phase: 'review' as const, leg }
++    task.signal.throwIfAborted()
++    await save(prev, entry)
++    if (!task.signal.aborted) setReview({ entry, step, from })
++  }
++  async function proceed() {
++    if (!target || !plan || !result || busy) return
++    const task = new AbortController()
++    controller.current = task
++    setBusy(true)
++    setOpening(true)
++    setError('')
++    try {
++      const checked = new Set([
++        result.dest,
++        result.fee,
++        ...(next
++          ? [
++              next.from,
++              next.to,
++              ...result.assets.filter(
++                a => a.chain === next.from.chain && !a.id
++              ),
++            ]
++          : []),
++      ])
++      const stale = await Promise.all(
++        [...checked].map(
++          async a => (await deadline(readBalance(a))) !== a.balance
++        )
++      )
++      if (task.signal.aborted) return
++      if (stale.some(Boolean)) {
++        setResult(undefined)
++        setError(c.changed)
++        return
++      }
++      await prepare(result, selected, task)
++    } catch {
++      if (!task.signal.aborted) setError(c.error)
++    } finally {
++      setBusy(false)
++      setOpening(false)
++    }
++  }
++
++  const resume = useEffectEvent((entry: Pending) => {
++    void run(entry)
++  })
++  useEffect(() => {
++    if (!pending || pending.phase !== 'waiting' || !pending.leg) return
++    const task = new AbortController()
++    const { leg } = pending
++    void track(leg, creditCoin, task.signal)
++      .then(async settled => {
++        if (!settled || task.signal.aborted) return
++        const entry: Pending =
++          settled === 'failed'
++            ? { ...pending, id: crypto.randomUUID(), phase: 'failed' }
++            : {
++                ...pending,
++                id: crypto.randomUUID(),
++                leg: undefined,
++                history: [...pending.history, settled],
++                phase: leg.credit ? 'replan' : 'done',
++              }
++        if (!(await changePending(scope, pending.id, entry))) throw Error()
++        if (task.signal.aborted) return
++        update(entry)
++        if (entry.phase === 'replan') resume(entry)
++      })
++      .catch(() => {
++        if (!task.signal.aborted) setError(c.session)
++      })
++    return () => task.abort()
++  }, [pending, creditCoin, c.session, scope])
++
++  if (review)
++    return (
++      <Review
++        {...review}
++        scope={scope}
++        update={update}
++        fail={fail}
++        close={() => {
++          setReview(undefined)
++          if (!review.entry.history.length) void save(review.entry).catch(fail)
++        }}
++      />
++    )
++
++  return (
++    <PageContent scrollable data-testid="magic">
++      <Body>
++        {loaded && !pending && (
++          <fieldset disabled={busy} inert={busy}>
++            <div className="mode">
++              {[true, false].map(pay => (
++                <button
++                  key={String(pay)}
++                  type="button"
++                  aria-pressed={goal.pay === pay}
++                  onClick={() => edit({ pay })}
++                >
++                  {pay ? <SendIcon aria-hidden /> : <WalletIcon aria-hidden />}
++                  {pay ? c.pay : c.top}
++                </button>
++              ))}
++            </div>
++            {target ? (
++              <InternalSendFormFieldsStateProvider
++                initialValue={{ field: 'coin' }}
++              >
++                <SendInputContainer>
++                  <SendCoinInput
++                    value={target}
++                    direction="to"
++                    includeCoin={item =>
++                      coins.some(a => areEqualCoins(a, item))
++                    }
++                    onChange={item => {
++                      const a = coins.find(coin => areEqualCoins(coin, item))
++                      if (a && key(a) !== goal.asset)
++                        edit({
++                          asset: key(a),
++                          address: a.chain === target.chain ? goal.address : '',
++                        })
++                    }}
++                  />
++                </SendInputContainer>
++              </InternalSendFormFieldsStateProvider>
++            ) : (
++              <small>{c.empty}</small>
++            )}
++            {target?.id && <small>{target.id}</small>}
++            <label>
++              {goal.pay ? c.amount : c.balance}
++              <div className="amount">
++                <input
++                  inputMode="decimal"
++                  placeholder="0.00"
++                  maxLength={80}
++                  value={goal.value}
++                  onChange={e => edit({ value: e.target.value })}
++                />
++                {target && <b>{target.ticker}</b>}
++              </div>
++            </label>
++            {goal.pay && (
++              <>
++                <label>
++                  {c.address}
++                  <textarea
++                    rows={2}
++                    spellCheck={false}
++                    autoComplete="off"
++                    value={goal.address}
++                    onChange={e => edit({ address: e.target.value })}
++                  />
++                </label>
++                <small>{c.note}</small>
++              </>
++            )}
++            <div className="mode" role="group" aria-label={c.depth}>
++              {[false, true].map(deep => (
++                <button
++                  type="button"
++                  key={String(deep)}
++                  aria-pressed={goal.deep === deep}
++                  onClick={() => edit({ deep })}
++                >
++                  {deep ? c.deep : c.fast}
++                </button>
++              ))}
++            </div>
++            <small>{goal.deep ? c.deepHint : c.fastHint}</small>
++            <label className="buffer">
++              {c.buffer}
++              <select
++                value={goal.bps}
++                onChange={e => edit({ bps: Number(e.target.value) })}
++              >
++                {[20, 50, 100].map(b => (
++                  <option key={b} value={b}>
++                    {b / 100}%
++                  </option>
++                ))}
++              </select>
++            </label>
++            <details>
++              <summary>{c.sources}</summary>
++              <small>{c.excluded}</small>
++              {coins
++                .filter(a => a !== target)
++                .map(a => (
++                  <label className="source" key={key(a)}>
++                    {label(a)} {a.id && ' · ' + a.id.slice(-6)}
++                    <input
++                      type="checkbox"
++                      checked={!goal.excluded.includes(key(a))}
++                      onChange={e =>
++                        edit({
++                          excluded: e.target.checked
++                            ? goal.excluded.filter(id => id !== key(a))
++                            : [...goal.excluded, key(a)],
++                        })
++                      }
++                    />
++                  </label>
++                ))}
++            </details>
++          </fieldset>
++        )}
++        <div ref={status}>{error && <p role="alert">{error}</p>}</div>
++        {pending && !busy ? (
++          <>
++            {pending.phase === 'done' ? (
++              <>
++                <Receipt entry={pending} />
++                <Button onClick={() => void clear().catch(fail)}>
++                  {c.newTask}
++                </Button>
++              </>
++            ) : (
++              <>
++                <section>
++                  {waiting && (
++                    <header>
++                      <Orbit aria-hidden>
++                        <SparkleIcon />
++                      </Orbit>
++                      {pending.leg && (
++                        <b>
++                          {pending.history.length + 1} · {c[pending.leg.kind]}
++                          {pending.leg.provider && ' · ' + pending.leg.provider}
++                        </b>
++                      )}
++                      <small role="status">
++                        {credit ? c.wait : c.waitSend}
++                      </small>
++                    </header>
++                  )}
++                  {pending.phase !== 'waiting' && (
++                    <p role="status">
++                      {pending.phase === 'failed'
++                        ? c.failed
++                        : pending.phase === 'review' ||
++                            pending.phase === 'replan'
++                          ? c.paused
++                          : c.sent}
++                    </p>
++                  )}
++                  {pending.leg && (!waiting || credit) && (
++                    <div>
++                      <small>
++                        {!waiting && c[pending.leg.kind] + ' · '}
++                        {display(
++                          pending.leg.from,
++                          BigInt(pending.leg.input)
++                        )}{' '}
++                        {label(pending.leg.from)}{' '}
++                        {!waiting && pending.leg.provider}
++                      </small>
++                      {credit && (
++                        <b>
++                          → ≈ {display(credit, BigInt(credit.expected))}{' '}
++                          {label(credit)}
++                        </b>
++                      )}
++                    </div>
++                  )}
++                  <div>
++                    <small>{goal.pay ? c.amount : c.balance}</small>
++                    <b>
++                      {goal.value} {target && label(target)}
++                    </b>
++                    {goal.pay && <span>{address}</span>}
++                  </div>
++                  {!!pending.leg?.hashes.length && (
++                    <details>
++                      <summary>{t('tx_hash')}</summary>
++                      {pending.leg.hashes.map(h => (
++                        <small key={h}>{h}</small>
++                      ))}
++                    </details>
++                  )}
++                </section>
++                {!!pending.history.length && <Receipt entry={pending} />}
++                {(pending.phase === 'review' || pending.phase === 'replan') && (
++                  <Button disabled={!amount} onClick={() => void run(pending)}>
++                    {c.retry}
++                  </Button>
++                )}
++                {confirm && <small>{c.confirm}</small>}
++                <Button
++                  kind={confirm ? 'outlined' : 'link'}
++                  onClick={() =>
++                    confirm
++                      ? clear().catch(() => setError(c.session))
++                      : setConfirm(true)
++                  }
++                >
++                  {confirm ? c.reset + ' ?' : c.reset}
++                </Button>
++              </>
++            )}
++          </>
++        ) : busy ? (
++          <section>
++            <header>
++              <Orbit aria-hidden>
++                <SparkleIcon />
++              </Orbit>
++              <p role="status">
++                {c.search}
++                {count > 0 && ' · ' + count}
++              </p>
++            </header>
++            <Button
++              kind="secondary"
++              disabled={opening}
++              onClick={() => {
++                controller.current?.abort()
++                setBusy(false)
++              }}
++            >
++              {c.cancel}
++            </Button>
++          </section>
++        ) : (
++          loaded && (
++            <>
++              {result && (
++                <>
++                  <small>
++                    {c.held} · {display(result.dest, result.dest.balance)}{' '}
++                    {label(result.dest)}
++                  </small>
++                  {result.sendGas > 0n && (
++                    <small>
++                      {c.fee} · {display(result.fee, result.sendGas)}{' '}
++                      {result.fee.ticker}
++                    </small>
++                  )}
++                  {result.missing > 0 && <small>{c.missing}</small>}
++                  {result.partial && <small>{c.partial}</small>}
++                  {!plan ? (
++                    <p role="alert">{c.none}</p>
++                  ) : (
++                    <>
++                      {result.plans.length > 1 && (
++                        <label>
++                          {c.cost}
++                          <select
++                            value={selected}
++                            onChange={e => select(Number(e.target.value))}
++                          >
++                            {result.plans.map((p, i) => (
++                              <option key={i} value={i}>
++                                #{i + 1} · {p.steps[0]?.from.ticker} · $
++                                {p.cost.toFixed(2)} · {c.swap} ×{' '}
++                                {p.steps.length}
++                              </option>
++                            ))}
++                          </select>
++                        </label>
++                      )}
++                      <section>
++                        {!!plan.steps.length && (
++                          <small>
++                            {c.buffer} · {goal.bps / 100}% · {c.surplus}
++                          </small>
++                        )}
++                        <ol>
++                          {plan.steps.map((s, i) => (
++                            <li key={i}>
++                              <small>
++                                {c[s.kind]} · {s.provider}
++                              </small>
++                              <b>
++                                {display(s.from, s.input)} {label(s.from)}
++                              </b>
++                              <span>
++                                → ≈ {display(s.to, s.output)} {label(s.to)}
++                              </span>
++                            </li>
++                          ))}
++                          {goal.pay && (
++                            <li>
++                              <small>{c.send}</small>
++                              <b>
++                                {goal.value} {label(result.dest)}
++                              </b>
++                              <span>{address}</span>
++                            </li>
++                          )}
++                        </ol>
++                        {!goal.pay && !next && <b>{c.done}</b>}
++                        <footer>
++                          <small>{c.cost}</small>
++                          <b>≈ ${plan.cost.toFixed(2)}</b>
++                        </footer>
++                      </section>
++                      {(next || goal.pay) && (
++                        <>
++                          <small>
++                            {c.estimate} {c.resume}
++                          </small>
++                          <Button
++                            icon={<SparkleIcon aria-hidden />}
++                            onClick={proceed}
++                          >
++                            {c.start}
++                          </Button>
++                        </>
++                      )}
++                    </>
++                  )}
++                </>
++              )}
++              <Button
++                kind={result ? 'secondary' : 'primary'}
++                disabled={!amount || !target || (goal.pay && !address)}
++                onClick={() => void run()}
++              >
++                {result ? c.retry : c.find}
++              </Button>
++            </>
++          )
++        )}
++      </Body>
++    </PageContent>
++  )
++}
++
++const spin = keyframes`
++  to { transform: rotate(1turn); }
++`
++
++const Orbit = styled.div`
++  position: relative;
++  display: grid;
++  place-items: center;
++  width: 68px;
++  aspect-ratio: 1;
++  margin: 4px 0 8px;
++  ${borderRadius.pill};
++  color: ${getColor('primary')};
++  font-size: 28px;
++  background: radial-gradient(
++    circle,
++    ${getColor('foregroundSuper')},
++    transparent 72%
++  );
++  box-shadow: inset 0 0 0 1px ${getColor('foregroundSuper')};
++
++  &::before {
++    content: '';
++    position: absolute;
++    inset: 0;
++    border-radius: inherit;
++    background: conic-gradient(
++      transparent 55%,
++      ${getColor('primaryAlt')} 82%,
++      currentColor
++    );
++    mask: radial-gradient(
++      closest-side,
++      transparent calc(100% - 2.5px),
++      black calc(100% - 1.5px)
++    );
++
++    @media (prefers-reduced-motion: no-preference) {
++      animation: ${spin} 2.8s linear infinite;
++    }
++  }
++`
++
++const Body = styled.div`
++  display: grid;
++  grid-template-columns: minmax(0, 1fr);
++  gap: 12px;
++  font-size: 14px;
++  padding-bottom: 16px;
++  overflow-wrap: anywhere;
++
++  fieldset,
++  section,
++  section > div,
++  header,
++  li,
++  label {
++    min-width: 0;
++    display: grid;
++    gap: 6px;
++  }
++  fieldset {
++    padding: 0;
++    border: 0;
++    margin: 0;
++    gap: 12px;
++  }
++  section {
++    padding: 16px;
++    ${borderRadius.lg};
++    border: 1px solid ${getColor('foregroundExtra')};
++    background: ${getColor('foreground')};
++    gap: 16px;
++  }
++  header {
++    justify-items: center;
++    text-align: center;
++    padding: 8px;
++  }
++  header > svg {
++    font-size: 48px;
++    color: ${getColor('primary')};
++  }
++  header b {
++    font-size: 20px;
++  }
++  section > div + div,
++  header + div,
++  footer {
++    border-top: 1px solid ${getColor('foregroundSuper')};
++    padding-top: 12px;
++  }
++  footer,
++  .amount,
++  .buffer,
++  .source {
++    display: flex;
++    align-items: center;
++    justify-content: space-between;
++    gap: 10px;
++  }
++  footer b,
++  .amount b {
++    color: ${getColor('primary')};
++  }
++  b {
++    font-size: 16px;
++    font-variant-numeric: tabular-nums;
++  }
++  small,
++  section span {
++    display: block;
++    font-size: 13px;
++    color: ${getColor('textShyExtra')};
++    line-height: 1.45;
++  }
++  p,
++  ol {
++    margin: 0;
++    padding: 0;
++  }
++  ol {
++    counter-reset: step;
++  }
++  ol:empty {
++    display: none;
++  }
++  li {
++    position: relative;
++    padding-left: 36px;
++    counter-increment: step;
++  }
++  li::before {
++    content: counter(step);
++    position: absolute;
++    display: grid;
++    place-items: center;
++    width: 24px;
++    height: 24px;
++    ${borderRadius.pill};
++    font-size: 12px;
++    color: ${getColor('contrast')};
++    background: ${getColor('foregroundSuper')};
++  }
++  li:not(:last-child) {
++    padding-bottom: 18px;
++  }
++  li:not(:last-child)::after {
++    content: '';
++    position: absolute;
++    inset: 28px auto 4px 12px;
++    border-left: 1px solid ${getColor('foregroundSuper')};
++  }
++  [role='alert'] {
++    color: ${getColor('idle')};
++  }
++  .amount,
++  select,
++  textarea {
++    font: inherit;
++    min-width: 0;
++    border: 1px solid ${getColor('foregroundSuper')};
++    ${borderRadius.md};
++    padding: 12px;
++    color: ${getColor('text')};
++    background: ${getColor('settingsFieldBackground')};
++    width: 100%;
++    box-sizing: border-box;
++  }
++  .amount:focus-within,
++  select:focus,
++  textarea:focus {
++    border-color: ${getColor('primaryAccentFour')};
++    outline: 1px solid ${getColor('primaryAccentFour')};
++  }
++  input[inputmode] {
++    min-width: 0;
++    flex: 1;
++    font: inherit;
++    color: inherit;
++    background: transparent;
++    border: 0;
++    outline: none;
++    font-size: 24px;
++    font-weight: 550;
++    padding: 0;
++  }
++  textarea {
++    resize: vertical;
++  }
++  summary,
++  select {
++    cursor: pointer;
++  }
++  .mode {
++    display: grid;
++    grid-template-columns: 1fr 1fr;
++    background: ${getColor('foreground')};
++    ${borderRadius.md};
++    padding: 4px;
++    gap: 4px;
++  }
++  .mode button {
++    display: flex;
++    align-items: center;
++    justify-content: center;
++    gap: 6px;
++    font: inherit;
++    font-weight: 500;
++    cursor: pointer;
++    background: transparent;
++    color: ${getColor('textShyExtra')};
++    padding: 9px 4px;
++    border: 0;
++    ${borderRadius.sm};
++  }
++  .mode button:hover {
++    background: ${getColor('mist')};
++  }
++  .mode button[aria-pressed='true'] {
++    background: ${getColor('buttonSecondaryHover')};
++    color: ${getColor('contrast')};
++    box-shadow: inset 0 0 0 1px ${getColor('mistExtra')};
++  }
++  .mode button[aria-pressed='true'] svg {
++    color: ${getColor('primary')};
++  }
++  .buffer select {
++    width: auto;
++    padding: 8px 12px;
++  }
++  .source {
++    justify-content: flex-start;
++    padding: 6px 0;
++  }
++  .source input {
++    order: -1;
++    accent-color: ${getColor('buttonPrimary')};
++  }
++  summary {
++    padding: 6px 0;
++    color: ${getColor('textShyExtra')};
++  }
++  summary::marker {
++    color: ${getColor('info')};
++  }
++  details[open] > summary {
++    margin-bottom: 8px;
++  }
++`
+diff --git a/core/ui/vault/swap/magic/Receipt.tsx b/core/ui/vault/swap/magic/Receipt.tsx
+new file mode 100644
+index 0000000..8255a99
+--- /dev/null
++++ b/core/ui/vault/swap/magic/Receipt.tsx
+@@ -0,0 +1,92 @@
++import { CircleCheckIcon } from '@lib/ui/icons/CircleCheckIcon'
++
++import { useMagicCopy } from './copy'
++import { display } from './plan'
++import { Pending, totals, Unit } from './session'
++
++export const label = (coin: { ticker: string; chain: string }) =>
++  coin.ticker + ' · ' + coin.chain
++function money(value: number | null) {
++  return value === null
++    ? '—'
++    : new Intl.NumberFormat('en-US', {
++        style: 'currency',
++        currency: 'USD',
++        minimumFractionDigits: 2,
++        maximumFractionDigits: Math.abs(value) < 0.01 ? 6 : 4,
++      }).format(value)
++}
++function amount(coin: Unit, n: string) {
++  return display(coin, BigInt(n)) + ' ' + label(coin)
++}
++export function Receipt({ entry }: { entry: Pending }) {
++  const c = useMagicCopy()
++  const { dollars, percent } = totals(entry)
++  return (
++    <>
++      {entry.phase === 'done' && (
++        <section data-testid="magic-total">
++          <header>
++            <CircleCheckIcon aria-hidden />
++            <small>
++              {c.complete} · {c.cost}
++            </small>
++            <b>
++              {money(dollars)} ·{' '}
++              {percent === null ? '—' : Number(percent.toFixed(6)) + '%'}
++            </b>
++            {(percent === null || dollars === null) && (
++              <small>{c.unavailable}</small>
++            )}
++          </header>
++        </section>
++      )}
++      <details>
++        <summary>
++          {c.details} · {entry.history.length}
++        </summary>
++        <section>
++          <b>
++            {entry.goal.pay ? c.send : c.top} · {entry.goal.value}{' '}
++            {
++              entry.history
++                .flatMap(l => [l.from, l.credit])
++                .find(u => u?.asset === entry.goal.asset)?.ticker
++            }
++          </b>
++          {entry.goal.pay && <span>{entry.goal.address}</span>}
++          {entry.history.map((s, i) => (
++            <div key={s.hashes.join()}>
++              <small>
++                {i + 1} · {c[s.kind]} {s.provider} · {money(s.cost)}
++              </small>
++              <b>{amount(s.from, s.input)}</b>
++              {s.credit && s.received && (
++                <span>→ {amount(s.credit, s.received)}</span>
++              )}
++              <details>
++                <summary>{c.more}</summary>
++                <p>
++                  {c.network} · {s.estimatedFee && s.fee && '≈ '}
++                  {s.fee === null ? '—' : amount(s.gas, s.fee)}
++                </p>
++                {s.credit && (
++                  <p>
++                    {c.quote} · {amount(s.credit, s.credit.expected)}
++                  </p>
++                )}
++                {s.hashes.map(hash => (
++                  <small key={hash}>
++                    Tx · {hash}
++                    <br />
++                  </small>
++                ))}
++              </details>
++            </div>
++          ))}
++          <small>{c.method}</small>
++        </section>
++      </details>
++    </>
++  )
++}
+diff --git a/core/ui/vault/swap/magic/Review.tsx b/core/ui/vault/swap/magic/Review.tsx
+new file mode 100644
+index 0000000..c34ca54
+--- /dev/null
++++ b/core/ui/vault/swap/magic/Review.tsx
+@@ -0,0 +1,205 @@
++import { NavigationProvider, useNavigation } from '@lib/ui/navigation/state'
++import { extractCoinKey } from '@vultisig/core-chain/coin/Coin'
++import { getKeysignSwapPayload } from '@vultisig/core-mpc/keysign/swap/getKeysignSwapPayload'
++import { getKeysignCoin } from '@vultisig/core-mpc/keysign/utils/getKeysignCoin'
++import { getKeysignLastValidBlockHeight } from '@vultisig/core-mpc/keysign/utils/getKeysignLastValidBlockHeight'
++import { fromCommCoin } from '@vultisig/core-mpc/types/utils/commCoin'
++import { getRecordUnionValue } from '@vultisig/lib-utils/record/union/getRecordUnionValue'
++import { useEffect, useRef, useState } from 'react'
++
++import { useAssertWalletCore } from '../../../chain/providers/WalletCoreProvider'
++import { KeysignActionProvider } from '../../../mpc/keysign/action/KeysignActionProvider'
++import { KeysignMutationListenerProvider } from '../../../mpc/keysign/action/state/keysignMutationListener'
++import { getKeysignFeeAmount } from '../../../mpc/keysign/fee/tronMemoFee'
++import { StartKeysignFlow } from '../../../mpc/keysign/start/StartKeysignFlow'
++import { StartKeysignProviders } from '../../../mpc/keysign/start/StartKeysignProviders'
++import { useCoreViewState } from '../../../navigation/hooks/useCoreViewState'
++import { SendReceiverProvider } from '../../send/state/receiver'
++import { SendReceiverLabelProvider } from '../../send/state/receiverLabel'
++import { SendVerify } from '../../send/verify/SendVerify'
++import { useCurrentVaultNullablePublicKey } from '../../state/currentVault'
++import { AdvancedSwapSettingsProvider } from '../state/advancedSettings'
++import { FromAmountProvider } from '../state/fromAmount'
++import { SwapRouteOverrideProvider } from '../state/routeOverride'
++import { SwapVerify } from '../verify/SwapVerify'
++import { useMagicCopy } from './copy'
++import { Asset, key, matchesPayment, Step } from './plan'
++import { deadline, readBalance } from './portfolio'
++import { changePending, Leg, Pending } from './session'
++
++export type ReviewInput = {
++  scope: string
++  entry: Pending & { leg: Leg }
++  from: Asset
++  step?: Step
++  close: () => void
++  update: (p: Pending) => void
++  fail: () => void
++}
++
++// The normal wallet prompts push 'keysign' onto this local stack. Neither
++// navigation state nor the password or signing payload goes into the journal.
++export function Review(props: ReviewInput) {
++  const {
++    entry: { leg, goal },
++    step,
++    from,
++  } = props
++  const view = step
++    ? {
++        id: 'swap',
++        state: {
++          fromCoin: extractCoinKey(from),
++          toCoin: extractCoinKey(step.to),
++        },
++      }
++    : {
++        id: 'send',
++        state: {
++          coin: extractCoinKey(from),
++          amount: BigInt(leg.input),
++          address: goal.address.trim(),
++          tonGasless: false,
++          magicPayment: {
++            asset: goal.asset,
++            amount: leg.input,
++            address: goal.address.trim(),
++          },
++        },
++      }
++  return (
++    <NavigationProvider initialValue={{ history: [view] }}>
++      <ReviewBody {...props} />
++    </NavigationProvider>
++  )
++}
++
++function ReviewBody(props: ReviewInput) {
++  const [{ history }] = useNavigation()
++  const { step, close, entry } = props
++  if (history[history.length - 1].id === 'keysign') return <Sign {...props} />
++  if (step) {
++    if (!step.quote) return null
++    return (
++      <FromAmountProvider
++        initialValue={{ amount: step.input, decimals: step.from.decimals }}
++      >
++        <AdvancedSwapSettingsProvider>
++          <SwapRouteOverrideProvider initialValue={null}>
++            <SwapVerify swapQuote={step.quote} onBack={close} />
++          </SwapRouteOverrideProvider>
++        </AdvancedSwapSettingsProvider>
++      </FromAmountProvider>
++    )
++  }
++  return (
++    <SendReceiverProvider initialValue={entry.goal.address.trim()}>
++      <SendReceiverLabelProvider>
++        <SendVerify onBack={close} />
++      </SendReceiverLabelProvider>
++    </SendReceiverProvider>
++  )
++}
++
++function Sign({ entry, scope, update, close, fail, step }: ReviewInput) {
++  const [{ keysignPayload, swapQuote }] = useCoreViewState<'keysign'>()
++  const c = useMagicCopy()
++  const walletCore = useAssertWalletCore()
++  const publicKey = useCurrentVaultNullablePublicKey(entry.leg.from.chain)
++  const [locked, setLocked] = useState<Pending>()
++  const [blocked, block] = useState(false)
++  const once = useRef(false)
++  useEffect(() => {
++    if (once.current) return
++    once.current = true
++    async function claim() {
++      const { goal, leg } = entry
++      if (!('keysign' in keysignPayload)) throw Error()
++      const p = keysignPayload.keysign
++      const asset = key(getKeysignCoin(p))
++      if (asset !== leg.from.asset || p.skipBroadcast) throw Error()
++      const swap = getKeysignSwapPayload(p)
++      if (step) {
++        const data = swap && getRecordUnionValue(swap)
++        if (
++          !step.quote ||
++          swapQuote !== step.quote ||
++          step.quote.expiresAt <= Date.now() ||
++          !data?.toCoin ||
++          data.fromAmount !== leg.input ||
++          p.toAmount !== leg.input ||
++          key(fromCommCoin(data.toCoin)) !== leg.credit?.asset
++        )
++          throw Error()
++      } else {
++        const expected = {
++          asset: goal.asset,
++          amount: leg.input,
++          address: goal.address.trim(),
++        }
++        if (
++          swap ||
++          !goal.pay ||
++          !matchesPayment(expected, { ...expected, asset }, p)
++        )
++          throw Error()
++      }
++      const [balance, estimated] = await Promise.all([
++        step ? deadline(readBalance(step.to)) : undefined,
++        publicKey
++          ? deadline(
++              getKeysignFeeAmount({ keysignPayload: p, walletCore, publicKey }),
++              2500
++            ).catch(() => undefined)
++          : undefined,
++      ])
++      if (
++        step &&
++        (balance !== step.to.balance ||
++          !step.quote ||
++          step.quote.expiresAt <= Date.now())
++      )
++        throw Error()
++      const signing: Pending = {
++        ...entry,
++        id: crypto.randomUUID(),
++        phase: 'signing',
++        leg: {
++          ...leg,
++          estimated: estimated?.toString(),
++          lastValidBlockHeight: getKeysignLastValidBlockHeight(p),
++        },
++      }
++      if (!(await changePending(scope, entry.id, signing))) throw Error()
++      setLocked(signing)
++    }
++    void claim().catch(() => block(true))
++  }, [entry, keysignPayload, scope, step, swapQuote, publicKey, walletCore])
++  if (blocked) return <button onClick={close}>{c.changed}</button>
++  if (!locked) return null
++  return (
++    <KeysignMutationListenerProvider
++      value={{
++        onSuccess: result => {
++          if (!('txs' in result) || !locked.leg) {
++            fail()
++            return
++          }
++          const waiting: Pending = {
++            ...locked,
++            id: crypto.randomUUID(),
++            phase: 'waiting',
++            leg: { ...locked.leg, hashes: result.txs.map(tx => tx.hash) },
++          }
++          void changePending(scope, locked.id, waiting)
++            .then(saved => (saved ? update(waiting) : fail()))
++            .catch(fail)
++        },
++      }}
++    >
++      <StartKeysignProviders>
++        <StartKeysignFlow keysignActionProvider={KeysignActionProvider} />
++      </StartKeysignProviders>
++    </KeysignMutationListenerProvider>
++  )
++}
+diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
+new file mode 100644
+index 0000000..ebf4a71
+--- /dev/null
++++ b/core/ui/vault/swap/magic/copy.ts
+@@ -0,0 +1,126 @@
++import { useTranslation } from 'react-i18next'
++
++const en = {
++  surplus: 'Any excess stays in your wallet.',
++  fast: 'Quick',
++  deep: 'Extended',
++  depth: 'Search',
++  fastHint: 'Up to two sources, one funding swap plus gas.',
++  deepHint:
++    'Compare up to nine sources, combine up to three and try a native coin in between.',
++  buffer: 'Buffer on shortfall',
++  pay: 'Pay an address',
++  top: 'Top up my wallet',
++  amount: 'Amount to send',
++  balance: 'Target balance',
++  address: 'Recipient address',
++  sources: 'Allowed sources',
++  find: 'Compare routes',
++  search: 'Checking balances and quotes',
++  cancel: 'Cancel',
++  retry: 'Recalculate',
++  error: 'Could not refresh balances or fees. Check your connection and retry.',
++  missing: 'Some balances are unavailable. Those assets were skipped.',
++  none: 'No complete route. Check balances, gas, prices and minimum swap sizes, or try other sources.',
++  done: 'Your target balance is available.',
++  cost: 'Estimated cost',
++  gas: 'Gas top-up',
++  via: 'Intermediate swap',
++  swap: 'Swap',
++  send: 'Send',
++  start: 'Start route',
++  complete: 'Completed',
++  details: 'Route details',
++  more: 'Fees and transaction hashes',
++  network: 'Network fee',
++  quote: 'Quoted output',
++  method:
++    'USD estimate based on network receipts (≈ for a signing estimate) and the difference between input and observed output at step prices. Percentage of payment or initial shortfall. Other deposits can affect this estimate.',
++  unavailable: 'Price or receipt missing. No reliable total.',
++  failed: 'Transaction failed or expired. Route stopped.',
++  paused: 'Route paused before signing.',
++  newTask: 'New route',
++  waitSend: 'Checking network confirmation…',
++  wait: 'Checking network confirmation and incoming funds…',
++  sent: 'Signing was interrupted. Check history before resetting. No automatic retry.',
++  resume: 'Keep Magic open. The next review opens automatically.',
++  reset: 'Clear this task',
++  confirm:
++    'This will not cancel a transaction. Clear only after checking its status.',
++  changed: 'Details changed. Recalculate the route.',
++  estimate:
++    'Estimates only. Gas budgets include a reserve. Each step uses a fresh quote and needs your approval.',
++  fee: 'Send reserve',
++  empty: 'Add this asset and the network coin to your wallet first.',
++  note: 'For transfers without a memo or tag. Swaps arrive at your own address first.',
++  partial:
++    'No price or gas estimate for some assets. Only eligible sources are compared.',
++  held: 'In wallet',
++  session: 'Another window changed this task. Reopen Magic.',
++  excluded:
++    'Exclude assets you want to keep. Network fees may still require native coins.',
++}
++const ru: typeof en = {
++  surplus: 'Излишек останется у вас.',
++  fast: 'Быстрый',
++  deep: 'Расширенный',
++  depth: 'Поиск',
++  fastHint: 'До двух источников, один обмен плюс газ.',
++  deepHint:
++    'До девяти источников, сбор из трёх активов и обмен через монету сети.',
++  buffer: 'Запас на недостающую сумму',
++  pay: 'Оплатить',
++  top: 'Пополнить себе',
++  amount: 'Сумма платежа',
++  balance: 'Целевой баланс',
++  address: 'Адрес получателя',
++  sources: 'Откуда брать средства',
++  find: 'Сравнить маршруты',
++  search: 'Проверяю балансы и котировки',
++  cancel: 'Отменить',
++  retry: 'Пересчитать',
++  error:
++    'Не удалось обновить баланс или комиссии. Проверьте подключение и повторите.',
++  missing: 'Часть балансов недоступна. Эти активы пропущены.',
++  none: 'Нет полного маршрута. Проверьте баланс, газ, цены и минимальные суммы или выберите другие источники.',
++  done: 'Нужная сумма уже на балансе.',
++  cost: 'Оценка расходов',
++  gas: 'Пополнение газа',
++  via: 'Промежуточный обмен',
++  swap: 'Обмен',
++  send: 'Перевод',
++  start: 'Запуск маршрута',
++  complete: 'Завершено',
++  details: 'Подробности маршрута',
++  more: 'Комиссии и хеши транзакций',
++  network: 'Комиссия сети',
++  quote: 'По котировке',
++  method:
++    'Оценка в USD включает комиссии сети по квитанциям (≈ для оценки при подписи) и разницу стоимости входа и поступления по ценам на момент расчёта шага. Процент от суммы платежа или исходного дефицита. Посторонние поступления могут исказить оценку.',
++  unavailable: 'Не хватает цены или квитанции для точного расчёта.',
++  failed: 'Транзакция отклонена или истёк срок действия. Маршрут остановлен.',
++  paused: 'Маршрут приостановлен перед подписью.',
++  newTask: 'Новый маршрут',
++  waitSend: 'Жду подтверждения сети…',
++  wait: 'Проверяю подтверждение сети и поступление средств…',
++  sent: 'Подпись прервалась. Проверьте историю перед сбросом. Автоматического повтора не будет.',
++  resume:
++    'Оставьте Magic открытой. Следующее окно подписи появится автоматически.',
++  reset: 'Удалить задачу',
++  confirm:
++    'Это не отменит транзакцию. Сбрасывайте задачу только после проверки статуса.',
++  changed: 'Условия изменились. Пересчитайте маршрут.',
++  estimate:
++    'Суммы ориентировочные. Газ рассчитан с запасом. Каждый шаг требует проверки и подписи.',
++  fee: 'Резерв на перевод',
++  empty: 'Сначала добавьте в кошелёк актив и монету сети.',
++  note: 'Для платежей без memo и тега. Сначала собираем средства на вашем адресе.',
++  partial:
++    'Для части активов нет цены или оценки газа. Сравниваются доступные источники.',
++  held: 'Уже есть',
++  session: 'Другая вкладка изменила задачу. Откройте Magic заново.',
++  excluded:
++    'Снимите отметку с активов, которые хотите сохранить. Монеты сети могут понадобиться для оплаты газа.',
++}
++export const useMagicCopy = () =>
++  useTranslation().i18n.language?.startsWith('ru') ? ru : en
+diff --git a/core/ui/vault/swap/magic/plan.ts b/core/ui/vault/swap/magic/plan.ts
+new file mode 100644
+index 0000000..a92150b
+--- /dev/null
++++ b/core/ui/vault/swap/magic/plan.ts
+@@ -0,0 +1,336 @@
++import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
++import type { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
++
++export type Asset = AccountCoin & {
++  balance: bigint
++  price: number
++  // Cost reserved in native units for one outgoing operation.
++  gas: bigint
++  excluded?: boolean
++}
++
++export type Step = {
++  from: Asset
++  to: Asset
++  input: bigint
++  output: bigint
++  provider: string
++  quote?: BoundSwapQuote
++  kind: 'gas' | 'swap' | 'via'
++}
++type Quote = (
++  from: Asset,
++  to: Asset,
++  amount: bigint
++) => Promise<Pick<Step, 'output' | 'provider' | 'quote'> | null>
++type Plan = { steps: Step[]; cost: number }
++export const key = (coin: AccountCoin) =>
++  JSON.stringify([coin.chain, coin.id ?? '', coin.address])
++const unit = (coin: Pick<AccountCoin, 'decimals'>) =>
++  10n ** BigInt(coin.decimals)
++export const usd = (coin: Asset, amount: bigint) =>
++  (Number(amount) / Number(unit(coin))) * coin.price
++const min = (a: bigint, b: bigint) => (a < b ? a : b)
++const ceil = (a: bigint, b: bigint) => (a + b - 1n) / b
++
++export function parseAmount(raw: string, decimals: number) {
++  const value = raw.trim().replace(',', '.')
++  if (value.length > 80 || !/^\d+(\.\d+)?$/.test(value)) return 0n
++  const [whole, fraction = ''] = value.split('.')
++  if (fraction.length > decimals) return 0n
++  const n = BigInt(whole + fraction.padEnd(decimals, '0'))
++  return n < 2n ** 256n ? n : 0n
++}
++
++export function display(coin: Pick<AccountCoin, 'decimals'>, amount: bigint) {
++  const base = unit(coin)
++  const digits = (amount % base)
++    .toString()
++    .padStart(coin.decimals, '0')
++    .replace(/0+$/, '')
++  return (amount / base).toString() + (digits ? '.' + digits : '')
++}
++
++// Prices seed the search only. Every proposed amount must have a real quote.
++async function sizeSwap(
++  from: Asset,
++  to: Asset,
++  cap: bigint,
++  need: bigint,
++  quote: Quote,
++  kind: Step['kind'],
++  attempts = 4
++) {
++  if (cap <= 0n || need <= 0n || !(from.price > 0 && to.price > 0)) return
++  const seed = Math.ceil((usd(to, need) / from.price) * Number(unit(from)))
++  if (!Number.isFinite(seed)) return
++  let input = min(cap, BigInt(Math.max(1, seed)))
++  let best: Step | undefined
++  for (let i = 0; i < attempts; i++) {
++    const result = await quote(from, to, input)
++    if (!result || result.output <= 0n) {
++      // Bridge minimums often exceed a single gas payment.
++      if (best || input === cap || kind !== 'gas') break
++      const floor = BigInt(Math.ceil(Number(unit(from)) / from.price))
++      const larger = min(cap, input * 4n > floor ? input * 4n : floor)
++      if (usd(from, larger) > Math.max(5, usd(to, need) * 2)) break
++      input = larger
++      continue
++    }
++    // Do not scale an anomalously poor quote into an account-sized debit.
++    if (
++      usd(from, input) >
++      usd(to, result.output) * 1.25 + (kind === 'gas' ? 1 : 0)
++    )
++      break
++    const step = { from, to, input, kind, ...result }
++    if (result.output >= need) {
++      if (!best || best.output < need || input < best.input) best = step
++      if (result.output * 1000n <= need * 1001n) break
++    } else {
++      if (!best || best.output < result.output) best = step
++      if (input === cap) break
++    }
++    const next = min(cap, ceil(input * need * 10005n, result.output * 10000n))
++    if (
++      next === input ||
++      (next > input && next > BigInt(Math.max(1, seed)) * 2n && kind !== 'gas')
++    )
++      break
++    input = next
++  }
++  return best
++}
++
++function withReserve(needed: bigint, bps: number) {
++  return needed > 0n ? needed + ceil(needed * BigInt(bps), 10000n) : needed
++}
++
++type Request = {
++  deep?: boolean
++  bps: number
++  assets: Asset[]
++  target: Asset
++  amount: bigint
++  sendGas: bigint
++  quote: Quote
++  signal: AbortSignal
++}
++
++export async function planPayment({
++  assets,
++  target,
++  amount,
++  sendGas,
++  quote,
++  signal,
++  deep = false,
++  bps,
++}: Request): Promise<Plan[]> {
++  const native = (coin: Asset) =>
++    assets.find(a => a.chain === coin.chain && !a.id)
++  const fee = native(target)
++  if (!fee || amount <= 0n || sendGas < 0n) return []
++  const cache = new Map<string, ReturnType<Quote>>()
++  const fetchQuote: Quote = async (a, b, n) => {
++    signal.throwIfAborted()
++    const id = JSON.stringify([key(a), key(b), String(n)])
++    const prev = cache.get(id)
++    if (prev) return prev
++    if (cache.size >= (deep ? 30 : 8)) return null
++    const value = quote(a, b, n).catch(() => null)
++    cache.set(id, value)
++    return value
++  }
++  const balance = (coin: Asset, steps: Step[]) =>
++    steps.reduce(
++      (n, s) =>
++        n +
++        (s.to === coin ? s.output : 0n) -
++        (s.from === coin ? s.input : 0n) -
++        (native(s.from) === coin ? s.from.gas : 0n),
++      coin.balance
++    )
++  const deficit = amount + (target === fee ? sendGas : 0n) - target.balance
++  const extra = withReserve(deficit, bps) - deficit
++  const reserved = (coin: Asset) =>
++    (coin === target ? amount + extra : 0n) + (coin === fee ? sendGas : 0n)
++  const free = (a: Asset, steps: Step[]) => balance(a, steps) - reserved(a)
++  const priority = (a: Asset) => {
++    const covers =
++      usd(a, a.balance - (a.id ? 0n : a.gas)) >= usd(target, deficit + extra)
++    const funded = native(a)!.balance >= a.gas
++    const stable = ['USDC', 'USDT', 'DAI'].includes(a.ticker.toUpperCase())
++    return (
++      (covers ? 8 : 0) +
++      (funded ? 4 : 0) +
++      (stable ? 2 : 0) +
++      (target.chain === a.chain ? 1 : 0)
++    )
++  }
++  const sources = assets
++    .filter(
++      a =>
++        a !== target &&
++        !a.excluded &&
++        a.price > 0 &&
++        a.balance > 0n &&
++        a.gas > 0n &&
++        native(a)
++    )
++    .sort(
++      (a, b) =>
++        priority(b) - priority(a) || usd(b, b.balance) - usd(a, a.balance)
++    )
++  const cost = (steps: Step[]) =>
++    steps.reduce(
++      (sum, s) =>
++        sum +
++        usd(s.from, s.input) +
++        usd(native(s.from)!, s.from.gas) -
++        usd(s.to, s.output),
++      0
++    )
++  const gasStep = async (gas: Asset, need: bigint, path: Step[]) => {
++    // Only already funded donors. Never borrow from the planned payment.
++    need = withReserve(need, bps)
++    const donors = sources.filter(
++      a =>
++        a.chain !== gas.chain &&
++        free(native(a)!, path) >= a.gas &&
++        free(a, path) > 0n
++    )
++    const candidates = await Promise.all(
++      donors.slice(0, deep ? 4 : 2).map(async donor => {
++        const cap = free(donor, path) - (donor.id ? 0n : donor.gas)
++        const step = await sizeSwap(
++          donor,
++          gas,
++          cap,
++          need,
++          fetchQuote,
++          'gas',
++          deep ? 4 : 2
++        )
++        return step && step.output >= need ? step : undefined
++      })
++    )
++    return candidates.find(Boolean)
++  }
++  const initial: Step[] = []
++  if (target !== fee && free(fee, initial) < 0n) {
++    const topup = await gasStep(fee, -free(fee, initial), initial)
++    if (!topup) return []
++    initial.push(topup)
++  }
++  const finish = (steps: Step[]): Plan => ({
++    steps,
++    cost: cost(steps) + usd(fee, sendGas),
++  })
++  if (free(target, initial) >= 0n) return [finish(initial)]
++  if (!target.price) return []
++  async function extend(path: Step[], from: Asset) {
++    const gas = native(from)!
++    const next = [...path]
++    const shortage =
++      from.gas - (gas === target ? balance(gas, next) : free(gas, next))
++    if (shortage > 0n) {
++      if (!from.id) return
++      const topup = await gasStep(gas, shortage, next)
++      if (!topup) return
++      next.push(topup)
++    }
++    const cap = free(from, next) - (from.id ? 0n : from.gas)
++    const need = -free(target, next) + (gas === target ? from.gas : 0n)
++    const direct = await sizeSwap(
++      from,
++      target,
++      cap,
++      need,
++      fetchQuote,
++      'swap',
++      deep ? 4 : 2
++    )
++    if (direct) return [...next, direct]
++    if (!deep) return
++    // Try a local conversion to native gas coin when the cross-chain pair is unavailable.
++    if (
++      !from.id ||
++      gas === target ||
++      gas.excluded ||
++      !gas.price ||
++      gas.gas <= 0n
++    )
++      return
++    const bridge = Math.ceil(
++      (usd(target, need) / gas.price) * Number(unit(gas))
++    )
++    if (!Number.isFinite(bridge)) return
++    const first = await sizeSwap(
++      from,
++      gas,
++      cap,
++      withReserve(BigInt(bridge), 100) + gas.gas,
++      fetchQuote,
++      'via'
++    )
++    if (!first) return
++    const second = await sizeSwap(
++      gas,
++      target,
++      first.output - gas.gas,
++      need,
++      fetchQuote,
++      'swap'
++    )
++    if (second) return [...next, first, second]
++  }
++  const plans: Plan[] = []
++  const pending: Step[][] = []
++  // Bound fan-out. Evaluate single sources first, then combine partial fills.
++  const limit = Math.min(deep ? 9 : 2, sources.length)
++  for (let i = 0; i < limit; i += 6) {
++    const paths = await Promise.all(
++      sources.slice(i, Math.min(limit, i + 6)).map(a => extend(initial, a))
++    )
++    for (const path of paths) {
++      if (!path) continue
++      if (free(target, path) >= 0n) plans.push(finish(path))
++      else pending.push(path)
++    }
++  }
++  pending.sort((a, b) => Number(free(target, b) - free(target, a)))
++  await Promise.all(
++    pending.slice(0, deep ? 3 : 0).map(async path => {
++      let current = path
++      for (const source of sources.slice(0, limit)) {
++        if (current.some(s => s.kind !== 'gas' && s.from === source)) continue
++        const next = await extend(current, source)
++        if (!next) continue
++        current = next
++        if (free(target, current) >= 0n) {
++          plans.push(finish(current))
++          break
++        }
++        if (current.filter(s => s.kind === 'swap').length >= 3) break
++      }
++    })
++  )
++  signal.throwIfAborted()
++  return plans.sort(
++    (a, b) => a.cost - b.cost || a.steps.length - b.steps.length
++  )
++}
++
++type Payment = { asset: string; amount: string; address: string }
++
++export const matchesPayment = (
++  expected: Payment,
++  form: Payment,
++  payload?: { toAmount: string; toAddress: string }
++) =>
++  expected.asset === form.asset &&
++  expected.address === form.address &&
++  expected.amount === form.amount &&
++  payload?.toAmount === expected.amount &&
++  payload.toAddress === expected.address
+diff --git a/core/ui/vault/swap/magic/portfolio.ts b/core/ui/vault/swap/magic/portfolio.ts
+new file mode 100644
+index 0000000..b21cfe9
+--- /dev/null
++++ b/core/ui/vault/swap/magic/portfolio.ts
+@@ -0,0 +1,201 @@
++import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
++import { getEvmClient } from '@vultisig/core-chain/chains/evm/client'
++import { solanaConfig } from '@vultisig/core-chain/chains/solana/solanaConfig'
++import {
++  AccountCoin,
++  extractAccountCoinKey,
++} from '@vultisig/core-chain/coin/AccountCoin'
++import { coinKeyToString } from '@vultisig/core-chain/coin/Coin'
++import { findSwapQuotes } from '@vultisig/core-chain/swap/quote/findSwapQuote'
++
++import { getCoinBalanceQueryAmount } from '../../../chain/coin/queries/useBalancesQuery'
++import { currentProductBrand } from '../../../product/brand'
++import { buildSwapQuoteInput } from '../queries/buildSwapQuoteInput'
++import { Asset, key, planPayment } from './plan'
++
++export const readBalance = (coin: AccountCoin) =>
++  getCoinBalanceQueryAmount(extractAccountCoinKey(coin))
++
++export async function deadline<T>(promise: Promise<T>, ms = 12000) {
++  let timer: ReturnType<typeof setTimeout> | undefined
++  try {
++    return await Promise.race([
++      promise,
++      new Promise<never>((_, reject) => {
++        timer = setTimeout(() => reject(new Error('Timeout')), ms)
++      }),
++    ])
++  } finally {
++    clearTimeout(timer)
++  }
++}
++
++type Search = {
++  coins: AccountCoin[]
++  target: AccountCoin
++  prices: Record<string, number>
++  excluded: string[]
++  amount: bigint
++  deep: boolean
++  bps: number
++  pay: boolean
++  estimateSend: () => Promise<bigint>
++  signal: AbortSignal
++  progress: (n: number) => void
++}
++
++export async function search({
++  coins,
++  target,
++  prices,
++  excluded,
++  amount,
++  deep,
++  bps,
++  pay,
++  estimateSend,
++  signal,
++  progress,
++}: Search) {
++  // Read fresh balances, including zero balances. Never spend cached portfolio totals.
++  const load = async (coin: AccountCoin): Promise<Asset[]> => {
++    const balance = await deadline(
++      readBalance(coin),
++      deep ? 12000 : 5500
++    ).catch(() => undefined)
++    const price = prices[coinKeyToString(coin)]
++    if (balance === undefined) return []
++    return [
++      {
++        ...coin,
++        balance,
++        price: Number.isFinite(price) && price > 0 ? price : 0,
++        gas: 0n,
++        excluded: excluded.includes(key(coin)),
++      },
++    ]
++  }
++  const required = (a: AccountCoin) =>
++    key(a) === key(target) || (a.chain === target.chain && !a.id)
++  const [balances, estimate] = await Promise.all([
++    Promise.all(coins.filter(required).map(load)),
++    pay
++      ? deadline(estimateSend(), deep ? 12000 : 4000).catch(() => undefined)
++      : 0n,
++  ])
++  const assets = balances.flat()
++  signal.throwIfAborted()
++  const dest = assets.find(a => key(a) === key(target))
++  const fee = assets.find(a => a.chain === target.chain && !a.id)
++  if (!fee || !dest) throw new Error('balance')
++  const estimates = new Map<string, Promise<bigint>>()
++  // Gas budgets are planning estimates. The normal review re-estimates the actual transaction.
++  async function budget(a: Asset, swap: boolean) {
++    if (isChainOfKind(a.chain, 'evm')) {
++      const gasPrice =
++        estimates.get(a.chain) ?? deadline(getEvmClient(a.chain).getGasPrice())
++      estimates.set(a.chain, gasPrice)
++      return (await gasPrice) * (swap ? 550000n : a.id ? 120000n : 30000n)
++    }
++    if (isChainOfKind(a.chain, 'solana')) {
++      const rent = BigInt(solanaConfig.walletRentExemptLamports)
++      return (
++        (swap ? rent : 0n) +
++        (swap || a.id ? BigInt(solanaConfig.ataRentLamports) : 0n) +
++        (swap ? 1000000n : 150000n)
++      )
++    }
++    // Other families have no common gas estimator. Use a provisional native
++    // reserve only for swap planning, never for the final payment.
++    const gas = assets.find(c => c.chain === a.chain && !c.id)
++    if (!swap || !gas?.price) return 0n
++    return BigInt(Math.ceil((2 * 10 ** gas.decimals) / gas.price))
++  }
++  let sendGas = 0n
++  if (pay) {
++    sendGas = estimate ?? (await budget(dest, false))
++    if (estimate === undefined && !sendGas) throw new Error('gas')
++    sendGas = (sendGas * 12n + 9n) / 10n
++    if (sendGas < 0n) throw new Error('gas')
++    if (isChainOfKind(dest.chain, 'solana'))
++      sendGas += BigInt(solanaConfig.walletRentExemptLamports)
++  }
++  const enough =
++    dest.balance >= amount + (dest === fee ? sendGas : 0n) &&
++    fee.balance >= sendGas
++  if (!enough) {
++    // Warm the gas price as each funded chain responds. Other chains may still be loading.
++    const warm = (a: Asset) => {
++      if (a.balance && isChainOfKind(a.chain, 'evm'))
++        void budget(a, true).catch(() => undefined)
++    }
++    assets.forEach(warm)
++    assets.push(
++      ...(
++        await Promise.all(
++          coins
++            .filter(a => !required(a))
++            .map(async coin => {
++              const loaded = await load(coin)
++              if (!signal.aborted) loaded.forEach(warm)
++              return loaded
++            })
++        )
++      ).flat()
++    )
++    signal.throwIfAborted()
++    await Promise.all(
++      assets.map(async a => {
++        if (a.balance || assets.some(b => b.chain === a.chain && b.balance))
++          a.gas = await budget(a, true).catch(() => 0n)
++      })
++    )
++  }
++  let count = 0
++  const plans = await planPayment({
++    assets,
++    target: dest,
++    amount,
++    bps,
++    deep,
++    sendGas,
++    signal,
++    quote: async (from, to, input) => {
++      signal.throwIfAborted()
++      progress(++count)
++      const source = coins.find(c => key(c) === key(from))!
++      const destination = coins.find(c => key(c) === key(to))!
++      const result = await deadline(
++        findSwapQuotes(
++          buildSwapQuoteInput({
++            from: source,
++            to: destination,
++            amount: input,
++            productBrand: currentProductBrand,
++          })
++        ),
++        deep ? 32000 : 11000
++      )
++      const best = result.ranked.find(
++        c => c.quote.safetyFingerprint === result.best.safetyFingerprint
++      )
++      if (!best || best.quote.expiresAt <= Date.now()) return null
++      return {
++        output: best.outputAmount,
++        provider: best.providerName,
++        quote: best.quote,
++      }
++    },
++  })
++  return {
++    assets,
++    plans,
++    dest,
++    fee,
++    sendGas,
++    missing: enough ? 0 : coins.length - assets.length,
++    partial:
++      !enough &&
++      assets.some(a => a.balance > 0n && !a.excluded && (!a.gas || !a.price)),
++  }
++}
+diff --git a/core/ui/vault/swap/magic/session.ts b/core/ui/vault/swap/magic/session.ts
+new file mode 100644
+index 0000000..85439ba
+--- /dev/null
++++ b/core/ui/vault/swap/magic/session.ts
+@@ -0,0 +1,132 @@
++import type { Chain } from '@vultisig/core-chain/Chain'
++import type { TxStatusResult } from '@vultisig/core-chain/tx/status/resolver'
++export type Goal = {
++  asset: string
++  value: string
++  address: string
++  pay: boolean
++  excluded: string[]
++  deep: boolean
++  bps: number
++}
++
++export type Unit = {
++  asset: string
++  ticker: string
++  chain: Chain
++  decimals: number
++  price: number
++}
++export type Leg = {
++  from: Unit
++  input: string
++  gas: Unit
++  sender: string
++  kind: 'gas' | 'via' | 'swap' | 'send'
++  provider?: string
++  credit?: Unit & { before: string; expected: string }
++  hashes: string[]
++  estimated?: string
++  lastValidBlockHeight?: number
++}
++export type Settled = Leg & {
++  fee: string | null
++  received?: string
++  balanceAfter?: string
++  estimatedFee: boolean
++  cost: number | null
++}
++export type Pending = {
++  id: string
++  goal: Goal
++  baseUsd: number
++  history: Settled[]
++  phase: 'review' | 'signing' | 'waiting' | 'replan' | 'done' | 'failed'
++  leg?: Leg
++}
++export async function readPending(scope: string) {
++  const entry = await chrome.storage.session.get<Record<string, Pending>>(scope)
++  return entry[scope]
++}
++
++export async function changePending(
++  scope: string,
++  previous: string | undefined,
++  next?: Pending
++) {
++  return navigator.locks.request(scope, async () => {
++    if ((await readPending(scope))?.id !== previous) return false
++    if (next) await chrome.storage.session.set({ [scope]: next })
++    else await chrome.storage.session.remove(scope)
++    return true
++  })
++}
++
++function hasCredit(
++  credit: { before: string; expected: string; asset: string },
++  balance: bigint
++) {
++  const received = balance - BigInt(credit.before)
++  return received > 0n && received * 100n >= BigInt(credit.expected) * 99n
++}
++
++// Only advance a broadcast step once the chain confirms it. A deposit alone
++// cannot complete a swap, and a balance decrease never completes a payment.
++export function settle(
++  leg: Leg,
++  results: TxStatusResult[],
++  balance?: bigint
++): Settled | 'failed' | undefined {
++  if (!leg.hashes.length || results.length !== leg.hashes.length) return
++  if (results.some(r => r.status === 'error' || r.status === 'expired'))
++    return 'failed'
++  if (results.some(r => r.status !== 'success')) return
++  const { gas, credit, from } = leg
++  const receiptFee = results.every(
++    ({ receipt: r }) =>
++      r &&
++      r.feeTicker.toUpperCase() === gas.ticker.toUpperCase() &&
++      r.feeDecimals === gas.decimals
++  )
++    ? results.reduce((n, r) => n + r.receipt!.feeAmount, 0n)
++    : null
++  const fee =
++    receiptFee ??
++    (leg.estimated && leg.hashes.length === 1 ? BigInt(leg.estimated) : null)
++  const value = (a: Unit, n: bigint) => (Number(n) / 10 ** a.decimals) * a.price
++  let cost = gas.price > 0 && fee !== null ? value(gas, fee) : null
++  let received
++  if (credit) {
++    if (balance === undefined) return
++    // Receiving the source chain's gas coin already nets out the fee.
++    const gross =
++      balance + (credit.asset === gas.asset ? (receiptFee ?? 0n) : 0n)
++    if (!hasCredit(credit, gross)) return
++    received = gross - BigInt(credit.before)
++    if (cost !== null && from.price > 0 && credit.price > 0) {
++      if (credit.asset === gas.asset && receiptFee === null) cost = 0
++      cost += value(from, BigInt(leg.input)) - value(credit, received)
++    } else cost = null
++  }
++  return {
++    ...leg,
++    fee: fee === null ? null : String(fee),
++    received: received?.toString(),
++    balanceAfter: balance?.toString(),
++    estimatedFee: receiptFee === null,
++    cost,
++  }
++}
++
++export function totals({
++  history,
++  baseUsd,
++}: Pick<Pending, 'history' | 'baseUsd'>) {
++  const dollars = history.some(s => s.cost === null)
++    ? null
++    : history.reduce((n, s) => n + (s.cost ?? 0), 0)
++  return {
++    dollars,
++    percent: dollars !== null && baseUsd > 0 ? (dollars / baseUsd) * 100 : null,
++  }
++}
+diff --git a/core/ui/vault/swap/magic/track.ts b/core/ui/vault/swap/magic/track.ts
+new file mode 100644
+index 0000000..f257a9c
+--- /dev/null
++++ b/core/ui/vault/swap/magic/track.ts
+@@ -0,0 +1,53 @@
++import { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
++import { getTxStatus } from '@vultisig/core-chain/tx/status'
++
++import { unknownTxHash } from '../../../chain/tx/unknownTxHash'
++import { deadline, readBalance } from './portfolio'
++import { Leg, settle } from './session'
++
++export async function track(
++  leg: Leg,
++  coin: AccountCoin | undefined,
++  signal: AbortSignal
++) {
++  if (
++    leg.hashes.some(h => !h || h === unknownTxHash) ||
++    !leg.hashes.length ||
++    (leg.credit && !coin)
++  )
++    throw new Error('unknown')
++  const statuses: Awaited<ReturnType<typeof getTxStatus>>[] = leg.hashes.map(
++    () => ({ status: 'pending' })
++  )
++  const start = Date.now()
++  while (!signal.aborted) {
++    const balance = await Promise.all([
++      coin
++        ? deadline(readBalance(coin), 5500).catch(() => undefined)
++        : undefined,
++      ...leg.hashes.map(async (hash, i) => {
++        if (statuses[i].status === 'success' && statuses[i].receipt) return
++        try {
++          statuses[i] = await deadline(
++            getTxStatus({
++              chain: leg.from.chain,
++              hash,
++              senderAccountId: leg.sender,
++              lastValidBlockHeight: leg.lastValidBlockHeight,
++            }),
++            6000
++          )
++        } catch {
++          /* Keep polling on transient RPC failures. */
++        }
++      }),
++    ])
++    signal.throwIfAborted()
++    const done = settle(leg, statuses, balance[0])
++    if (done) return done
++    await new Promise(resolve =>
++      setTimeout(resolve, Date.now() - start < 120000 ? 2000 : 5000)
++    )
++  }
++  signal.throwIfAborted()
++}

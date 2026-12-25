@@ -1,0 +1,168 @@
+// @vitest-environment happy-dom
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { useCoreNavigate } from '../../../navigation/hooks/useCoreNavigate'
+import { useKeysignMutationListener } from '../../../mpc/keysign/action/state/keysignMutationListener'
+import { Review } from './Review'
+import { key } from './plan'
+
+vi.mock('../../../chain/providers/WalletCoreProvider', () => ({
+  useAssertWalletCore: () => ({}),
+}))
+vi.mock('../../state/currentVault', () => ({
+  useCurrentVaultNullablePublicKey: () => null,
+}))
+vi.mock('./copy', () => ({ useMagicCopy: () => ({ changed: 'blocked' }) }))
+vi.mock('./portfolio', () => ({
+  readBalance: async () => 0n,
+  deadline: p => p,
+}))
+vi.mock('../../../mpc/keysign/action/KeysignActionProvider', () => ({
+  KeysignActionProvider: vi.fn(),
+}))
+vi.mock('../../../mpc/keysign/fee/tronMemoFee', () => ({
+  getKeysignFeeAmount: vi.fn(),
+}))
+vi.mock('../../../mpc/keysign/start/StartKeysignProviders', () => ({
+  StartKeysignProviders: ({ children }) => children,
+}))
+vi.mock('../../../mpc/keysign/start/StartKeysignFlow', () => ({
+  StartKeysignFlow: () => {
+    const listener = useKeysignMutationListener()
+    return (
+      <button onClick={() => listener.onSuccess({ txs: [{ hash: 'test' }] })}>
+        mock broadcast
+      </button>
+    )
+  },
+}))
+vi.mock('../../send/verify/SendVerify', () => ({
+  SendVerify: () => <Prompt />,
+}))
+vi.mock('../verify/SwapVerify', () => ({
+  SwapVerify: ({ swapQuote }) => <Prompt swapQuote={swapQuote} />,
+}))
+const from = {
+  chain: 'Ethereum',
+  address: 'own',
+  ticker: 'ETH',
+  decimals: 18,
+  balance: 100n,
+}
+const to = {
+  ...from,
+  chain: 'Solana',
+  ticker: 'SOL',
+  address: 'other',
+  balance: 0n,
+}
+let amount = '10'
+function Prompt({ swapQuote }) {
+  const navigate = useCoreNavigate()
+  const keysign = {
+    coin: from,
+    toAmount: amount,
+    toAddress: 'dest',
+    swapPayload: swapQuote
+      ? {
+          case: 'oneinchSwapPayload',
+          value: { fromAmount: amount, toCoin: to },
+        }
+      : undefined,
+  }
+  return (
+    <button
+      onClick={() =>
+        navigate({
+          id: 'keysign',
+          state: {
+            securityType: 'fast',
+            keysignPayload: { keysign },
+            swapQuote,
+          },
+        })
+      }
+    >
+      approve
+    </button>
+  )
+}
+const setup = (swap = false, stale = false) => {
+  const entry = {
+    id: 'initial',
+    phase: 'review',
+    goal: { pay: true, address: 'dest', asset: key(from) },
+    leg: {
+      from: { asset: key(from), chain: 'Ethereum' },
+      input: '10',
+      credit: swap ? { asset: key(to) } : undefined,
+    },
+  }
+  const store = { task: stale ? { id: 'other' } : entry }
+  vi.stubGlobal('chrome', {
+    storage: {
+      session: {
+        get: async () => store,
+        set: async data => Object.assign(store, data),
+      },
+    },
+  })
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: { request: (_name, fn) => fn() },
+  })
+  const update = vi.fn()
+  const step = swap
+    ? { from, to, input: 10n, quote: { expiresAt: Date.now() + 10000 } }
+    : undefined
+  render(
+    <Review
+      scope="task"
+      entry={entry}
+      step={step}
+      from={from}
+      close={vi.fn()}
+      update={update}
+      fail={() => {
+        throw Error()
+      }}
+    />
+  )
+  expect(screen.queryByText('mock broadcast')).toBeNull()
+  fireEvent.click(screen.getByText('approve'))
+  return { store, update }
+}
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  amount = '10'
+})
+it.each([true, false])(
+  'hands off only after approval and records returned hash (swap %s)',
+  async swap => {
+    const { store, update } = setup(swap)
+    const finish = await screen.findByText('mock broadcast')
+    expect(store.task.phase).toEqual('signing')
+    fireEvent.click(finish)
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1))
+    expect(store.task.phase).toEqual('waiting')
+    expect(store.task.leg.hashes).toEqual(['test'])
+  }
+)
+it('blocks fee-reduced payment at final refresh', async () => {
+  amount = '9'
+  const { store } = setup()
+  await screen.findByText('blocked')
+  expect(store.task.phase).toEqual('review')
+})
+it('a stale tab cannot sign', async () => {
+  const { store } = setup(true, true)
+  await screen.findByText('blocked')
+  expect(store.task.id).toEqual('other')
+})

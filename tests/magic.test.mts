@@ -1,0 +1,340 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  display,
+  matchesPayment,
+  parseAmount,
+  planPayment,
+  type Asset,
+} from './core/ui/vault/swap/magic/plan.ts'
+import { settle, totals, type Leg } from './core/ui/vault/swap/magic/session.ts'
+
+const coin = (chain: Asset['chain'], balance: bigint, id?: string): Asset => ({
+  chain,
+  address: 'fixture',
+  ticker: id ?? chain,
+  id,
+  balance,
+  price: 1,
+  decimals: 2,
+  gas: 10n,
+})
+const rate = async (_a: Asset, _b: Asset, n: bigint) => ({
+  output: n,
+  provider: 'fixture',
+})
+const search = (
+  assets: Asset[],
+  quote: Parameters<typeof planPayment>[0]['quote'] = rate,
+  sendGas = 10n,
+  deep = true
+) =>
+  planPayment({
+    assets,
+    deep,
+    target: assets[0],
+    amount: 10000n,
+    sendGas,
+    bps: 50,
+    quote,
+    signal: new AbortController().signal,
+  })
+
+test('amounts stay exact, even beyond 53 bits', () => {
+  assert.equal(
+    parseAmount('100,123456789012345678', 18),
+    100123456789012345678n
+  )
+  assert.equal(display(coin('BSC', 0n), 123n), '1.23')
+  for (const s of ['-1', '1e2', '0.001', '1,2.3', '', 'Infinity'])
+    assert.equal(parseAmount(s, 2), 0n)
+})
+test('buffer rounds up in base units for both nondefault settings', async () => {
+  for (const [amount, bps, expected] of [
+    [1n, 20, 2n],
+    [10000n, 100, 10100n],
+  ] as const) {
+    const target = coin('BSC', 0n)
+    const [plan] = await planPayment({
+      assets: [target, coin('Solana', 20000n)],
+      target,
+      amount,
+      bps,
+      sendGas: 0n,
+      quote: rate,
+      signal: new AbortController().signal,
+    })
+    assert.equal(plan.steps[0].input, expected)
+  }
+})
+test('40 on hand, 60 short, buy 60.30, preserve gas', async () => {
+  const [plan] = await search([
+    coin('BSC', 4000n, 'USDT'),
+    coin('BSC', 10n),
+    coin('Solana', 8000n),
+  ])
+  assert.equal(plan.steps[0].input, 6030n)
+  assert.equal(plan.steps.length, 1)
+})
+test('no unnecessary swaps or buffer on existing funds', async () => {
+  const target = coin('BSC', 10000n)
+  assert.deepEqual(await search([target]), [])
+  assert.deepEqual((await search([target], rate, 0n))[0].steps, [])
+  target.balance += 10n
+  assert.equal((await search([target]))[0].steps.length, 0)
+})
+test('buy gas on the payment chain before spending the same donor', async () => {
+  const [plan] = await search([
+    coin('BSC', 4000n, 'USDT'),
+    coin('BSC', 0n),
+    coin('Solana', 9000n),
+  ])
+  assert.deepEqual(
+    plan.steps.map(s => s.kind),
+    ['gas', 'swap']
+  )
+  assert.equal(plan.steps[0].input, 11n)
+  assert.deepEqual(
+    await search([
+      coin('BSC', 4000n, 'USDT'),
+      coin('BSC', 0n),
+      coin('Solana', 6030n),
+    ]),
+    []
+  )
+})
+test('unlock source tokens from another funded network', async () => {
+  const [plan] = await search([
+    coin('BSC', 0n),
+    coin('Solana', 0n),
+    coin('Solana', 12000n, 'USDC'),
+    coin('Ethereum', 100n),
+  ])
+  assert.equal(plan.steps[0].kind, 'gas')
+  assert.equal(plan.steps[0].to.chain, 'Solana')
+})
+test('combine partial balances, no double spending', async () => {
+  const sources = [
+    coin('BSC', 0n),
+    coin('Solana', 6000n),
+    coin('Ethereum', 5000n),
+  ]
+  const [plan] = await search(sources)
+  assert.equal(plan.steps.length, 2)
+  assert.ok(plan.steps.every(s => s.input + s.from.gas <= s.from.balance))
+  assert.ok(plan.steps.reduce((n, s) => n + s.output, 0n) >= 10010n)
+  sources[1].excluded = true
+  assert.deepEqual(await search(sources), [])
+})
+test('reverse quote converges with a flat bridge charge', async () => {
+  const [plan] = await search(
+    [coin('BSC', 0n), coin('Solana', 12000n)],
+    async (a, b, n) => rate(a, b, n - 50n)
+  )
+  assert.ok(plan.steps[0].output >= 10061n)
+})
+test('fallback through native coin leaves gas for the second swap', async () => {
+  const [plan] = await search(
+    [coin('BSC', 0n), coin('Solana', 10n), coin('Solana', 12000n, 'USDC')],
+    async (a, b, n) => (a.id && b.chain === 'BSC' ? null : rate(a, b, n))
+  )
+  assert.deepEqual(
+    plan.steps.map(s => s.kind),
+    ['via', 'swap']
+  )
+  assert.ok(plan.steps[0].output >= plan.steps[1].input + 10n)
+})
+test('outage never creates a fictitious route', async () => {
+  assert.deepEqual(
+    await search([coin('BSC', 0n), coin('Ethereum', 12000n)], async () => {
+      throw Error()
+    }),
+    []
+  )
+})
+test('a missing, negative or tiny unrelated change never unlocks a pending step', () => {
+  const leg = {
+    ...trade,
+    credit: { ...usdc, before: '100', expected: '10000' },
+  }
+  for (const n of [0n, 100n, 101n, 9999n])
+    assert.equal(settle(leg, [mined], n), undefined)
+  assert.ok(settle(leg, [mined], 10050n))
+})
+test('quick search has no split or intermediate routes and tries only two sources', async () => {
+  const tried = new Set()
+  const assets = [
+    coin('BSC', 0n),
+    coin('Solana', 6000n),
+    coin('Ethereum', 8000n),
+    coin('Arbitrum', 5000n),
+  ]
+  const plans = await search(
+    assets,
+    async (a, b, n) => {
+      tried.add(a)
+      return rate(a, b, n)
+    },
+    10n,
+    false
+  )
+  assert.equal(tried.size, 2)
+  assert.deepEqual(plans, [])
+  assert.ok((await search(assets)).length)
+})
+test('do not silently discard the requested buffer', async () => {
+  const assets = [
+    coin('BSC', 4000n, 'USDT'),
+    coin('BSC', 10n),
+    coin('Solana', 6010n),
+  ]
+  assert.deepEqual(await search(assets), [])
+})
+test('quick mode funds missing gas even when payment tokens are on hand', async () => {
+  const [plan] = await search(
+    [coin('BSC', 10000n, 'USDT'), coin('BSC', 0n), coin('Solana', 5000n)],
+    rate,
+    10n,
+    false
+  )
+  assert.deepEqual(
+    plan.steps.map(s => s.kind),
+    ['gas']
+  )
+})
+test('payment guard blocks changed recipient, token or fee-reduced amount', () => {
+  const original = { asset: 'BSC/USDT', address: 'receiver', amount: '1000000' }
+  const payload = { toAddress: original.address, toAmount: original.amount }
+  assert.equal(matchesPayment(original, original, payload), true)
+  assert.equal(matchesPayment(original, original), false)
+  assert.equal(
+    matchesPayment(original, { ...original, asset: 'BSC/USDC' }, payload),
+    false
+  )
+  assert.equal(
+    matchesPayment(original, original, { ...payload, toAddress: 'other' }),
+    false
+  )
+  assert.equal(
+    matchesPayment(original, original, { ...payload, toAmount: '999999' }),
+    false
+  )
+})
+test('an extreme quote cannot scale up to the entire portfolio', async () => {
+  assert.deepEqual(
+    await search(
+      [coin('BSC', 0n), coin('Ethereum', 1000000000n)],
+      async (a, b, n) => rate(a, b, n / 100n)
+    ),
+    []
+  )
+})
+
+const gas = {
+  asset: 'eth',
+  chain: 'Ethereum',
+  ticker: 'ETH',
+  decimals: 6,
+  price: 1000,
+} as const
+const usdc = { ...gas, asset: 'token', ticker: 'USDC', price: 1 }
+const trade: Leg = {
+  kind: 'swap',
+  from: gas,
+  gas,
+  input: '100500',
+  sender: 'fixture',
+  credit: { ...usdc, before: '40000000', expected: '100400000' },
+  hashes: ['swap'],
+}
+const mined = {
+  status: 'success',
+  receipt: { feeAmount: 50n, feeDecimals: 6, feeTicker: 'ETH' },
+} as const
+
+test('credit and on-chain confirmation required together, even after reload', () => {
+  const restored = JSON.parse(JSON.stringify(trade))
+  for (const status of ['pending', 'not_found'] as const)
+    assert.equal(settle(restored, [{ status }], 140400000n), undefined)
+  for (const status of ['error', 'expired'] as const)
+    assert.equal(settle(restored, [{ status }], 140400000n), 'failed')
+  assert.equal(settle(restored, [mined], 40000001n), undefined)
+  assert.equal(settle(restored, [], 140400000n), undefined)
+  assert.equal(settle(restored, [mined]), undefined)
+})
+test('cost includes all approval fees and swap spread, excludes payment principal and leftover', () => {
+  const swap = settle(
+    { ...trade, hashes: ['approval', 'swap'] },
+    [mined, mined],
+    140400000n
+  )
+  const send = settle(
+    {
+      ...trade,
+      kind: 'send',
+      credit: undefined,
+      from: usdc,
+      input: '100000000',
+    },
+    [mined]
+  )
+  assert.ok(swap && swap !== 'failed' && send && send !== 'failed')
+  assert.equal(swap.received, '100400000')
+  assert.equal(swap.fee, '100')
+  assert.equal(send.cost, 0.05)
+  const summary = totals({ history: [swap, send], baseUsd: 100 })
+  assert.ok(Math.abs(summary.dollars! - 0.25) < 1e-10)
+  assert.ok(Math.abs(summary.percent! - 0.25) < 1e-10)
+})
+test('same-chain native credit counts gas only once', () => {
+  const step = settle(
+    {
+      ...trade,
+      from: usdc,
+      input: '1000000',
+      credit: { ...gas, before: '100', expected: '1000' },
+    },
+    [mined],
+    1050n
+  )
+  assert.ok(step && step !== 'failed')
+  assert.equal(step.received, '1000')
+  assert.equal(step.cost, 0.05)
+})
+test('no receipt never becomes a fake zero cost, signing fallback is marked', () => {
+  const pay: Leg = { ...trade, kind: 'send', credit: undefined }
+  const unknown = settle(pay, [{ status: 'success' }])
+  assert.ok(unknown && unknown !== 'failed')
+  assert.deepEqual(totals({ history: [unknown], baseUsd: 100 }), {
+    dollars: null,
+    percent: null,
+  })
+  const estimated = settle({ ...pay, estimated: '60' }, [{ status: 'success' }])
+  assert.ok(estimated && estimated !== 'failed')
+  assert.equal(estimated.estimatedFee, true)
+  assert.ok(Math.abs(estimated.cost! - 0.06) < 1e-10)
+})
+test('independent gas sources are quoted concurrently within quick budget', async () => {
+  let active = 0,
+    peak = 0,
+    calls = 0
+  const plans = await search(
+    [
+      coin('BSC', 10000n, 'USDT'),
+      coin('BSC', 0n),
+      coin('Solana', 5000n),
+      coin('Ethereum', 6000n),
+    ],
+    async (a, b, n) => {
+      calls++
+      peak = Math.max(peak, ++active)
+      await new Promise(resolve => setImmediate(resolve))
+      active--
+      return rate(a, b, n)
+    },
+    10n,
+    false
+  )
+  assert.equal(peak, 2)
+  assert.ok(calls <= 8 && plans.length)
+})
