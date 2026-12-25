@@ -1041,3 +1041,65 @@ test('mixed portfolios cover each debit before credit and reconcile the displaye
   }
   assert.deepEqual(seen, new Set(['gas', 'via', 'swap']))
 })
+
+test('extended search leaves enough SOL to swap both tokens before spending native funds', async () => {
+  const source = (balance: bigint, id?: string) => ({
+    ...coin('Solana', balance, id),
+    decimals: 6,
+    gas: 182400n,
+    keep: id ? 0n : 54000n,
+  })
+  const sol = source(4000000n)
+  const usdc = source(2000000n, 'USDC')
+  const usdt = source(2000000n, 'USDT')
+  const target = { ...coin('BSC', 0n, 'USDT'), decimals: 6 }
+  const fee = { ...coin('BSC', 0n), decimals: 6 }
+  const assets = [target, fee, sol, usdt, usdc]
+  let calls = 0
+  const run = (deep: boolean) =>
+    planPayment({
+      target,
+      assets,
+      amount: 7000001n,
+      sendGas: 3400n,
+      bps: 100,
+      deep,
+      signal: new AbortController().signal,
+      quote: async (a, b, n) => {
+        calls++
+        if (b !== fee && b !== target) return null
+        // The fee can change after resizing the native input.
+        return {
+          provider: 'fixture',
+          output: (n * (b === fee ? 970n : 998n)) / 1000n,
+          reserve: a.id ? 182400n : 300n + (n % 500n),
+          networkFee: 300n,
+        }
+      },
+    })
+  assert.deepEqual(await run(false), [])
+  assert.ok(calls <= 8)
+  calls = 0
+  const plans = await run(true)
+  assert.ok(plans.length && calls <= 30)
+  for (const { steps, gas } of plans) {
+    const [topup, ...swaps] = steps
+    assert.equal(topup.kind, 'gas')
+    assert.equal(topup.to, fee)
+    assert.ok(topup.output >= 3434n)
+    assert.deepEqual(
+      new Set(swaps.map(s => s.from)),
+      new Set([usdc, usdt, sol])
+    )
+    assert.equal(swaps.at(-1)?.from, sol)
+    assert.ok(swaps.reduce((n, s) => n + s.output, 0n) >= 7070002n)
+    const remaining = steps.reduce(
+      (n, s) => n - stepReserve(s) - (s.from === sol ? s.input : 0n),
+      sol.balance
+    )
+    assert.ok(remaining >= sol.keep)
+    assert.equal(gas.find(row => row.coin === sol)?.remaining, remaining)
+  }
+  usdc.excluded = true
+  assert.deepEqual(await run(true), [])
+})

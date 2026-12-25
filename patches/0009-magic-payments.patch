@@ -1802,10 +1802,10 @@ index 0000000..3c46c88
 +  useTranslation().i18n.language?.startsWith('ru') ? ru : en
 diff --git a/core/ui/vault/swap/magic/plan.ts b/core/ui/vault/swap/magic/plan.ts
 new file mode 100644
-index 0000000..e57f0c4
+index 0000000..8ad1892
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/plan.ts
-@@ -0,0 +1,637 @@
+@@ -0,0 +1,677 @@
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +import type { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
 +
@@ -2053,6 +2053,10 @@ index 0000000..e57f0c4
 +  const free = (a: Asset, steps: Step[]) => balance(a, steps) - reserved(a)
 +  const spendable = (a: Asset, steps: Step[]) =>
 +    min(free(a, steps), balance(a, steps) - (a.keep ?? 0n))
++  const availableGas = (gas: Asset, path: Step[]) =>
++    gas === target
++      ? balance(gas, path) - (gas.keep ?? 0n)
++      : spendable(gas, path)
 +  const priority = (a: Asset) => {
 +    const covers =
 +      usd(a, spendable(a, []) - (a.id ? 0n : a.gas)) >=
@@ -2238,11 +2242,7 @@ index 0000000..e57f0c4
 +    // Tokens need gas before their output can be credited. Never count
 +    // the proceeds of a swap as funding for that same swap.
 +    const fund = async (step: Step) => {
-+      const available =
-+        gas === target
-+          ? balance(gas, next) - (gas.keep ?? 0n)
-+          : spendable(gas, next)
-+      const shortage = stepReserve(step) - available
++      const shortage = stepReserve(step) - availableGas(gas, next)
 +      if (shortage <= 0n) return true
 +      if (!from.id) return false
 +      const [topup] = await gasSteps(gas, shortage, next)
@@ -2302,7 +2302,19 @@ index 0000000..e57f0c4
 +  const pending: Step[][] = []
 +  // Bound fan-out. Evaluate single sources first, then combine partial fills.
 +  const limit = Math.min(deep ? 9 : 2, sources.length)
++  // With one funding network, spending its native balance first can
++  // strand the tokens. Price the remaining native input before other
++  // gas options use up the quote budget.
++  const lastSource =
++    deep &&
++    starts.length > 1 &&
++    sources.length >= 2 &&
++    sources.length <= 3 &&
++    sources.every(a => a.chain === sources[0].chain) &&
++    sources.find(a => !a.id)
++  let split: Plan | undefined
 +  for (const initial of starts) {
++    const tokens: Step[] = []
 +    for (let i = 0; i < limit; i += 6) {
 +      const paths = await Promise.all(
 +        sources.slice(i, Math.min(limit, i + 6)).map(a => extend(initial, a))
@@ -2310,12 +2322,36 @@ index 0000000..e57f0c4
 +      for (const path of paths) {
 +        if (!path) continue
 +        if (free(target, path) >= 0n) plans.push(finish(path))
-+        else pending.push(path)
++        else {
++          pending.push(path)
++          // Only direct token fills after this exact gas purchase.
++          if (lastSource && path.length === 2 && path[1].from.id)
++            tokens.push(path[1])
++        }
 +      }
 +    }
 +    if (plans.length) break
++    if (!lastSource || tokens.length !== sources.length - 1) continue
++    const prefix = [...initial, ...tokens]
++    const need = -free(target, prefix)
++    if (
++      need <= 0n ||
++      usd(lastSource, spendable(lastSource, prefix)) < usd(target, need)
++    )
++      continue
++    const path = await extend(prefix, lastSource)
++    if (path && free(target, path) >= 0n) {
++      const candidate = finish(path)
++      if (!split || candidate.cost < split.cost) split = candidate
++    }
 +  }
 +  pending.sort((a, b) => Number(free(target, b) - free(target, a)))
++  // A partial fill that drains the last spendable gas cannot fund a
++  // second leg. Keep its quote for ranking and for repricing the invoice.
++  const canExtend = (path: Step[]) =>
++    sources.some(
++      a => spendable(a, path) > 0n && availableGas(native(a)!, path) > 0n
++    )
 +  const combine = async (path: Step[], candidates: Iterable<Asset>) => {
 +    let current = path
 +    for (const source of candidates) {
@@ -2330,10 +2366,16 @@ index 0000000..e57f0c4
 +      if (current.filter(s => s.kind === 'swap').length >= 3) break
 +    }
 +  }
-+  if (deep) {
-+    const preferred = sources.slice(0, limit)
-+    await Promise.all(pending.slice(0, 3).map(path => combine(path, preferred)))
-+  }
++  const combineBest = (paths: Step[][], candidates: Iterable<Asset>) =>
++    Promise.all(
++      paths
++        .filter(canExtend)
++        .slice(0, 3)
++        .map(path => combine(path, candidates))
++    )
++  if (deep) await combineBest(pending, sources.slice(0, limit))
++  if (split && split.cost < Math.min(...plans.map(p => p.cost)))
++    plans.push(split)
 +  // If the gas purchase crowded out a payment from the same source, use
 +  // the observed rate to price the invoice first. Keep one probe for gas.
 +  // Both legs need affordable, exact quotes. Execution still starts with gas.
@@ -2378,9 +2420,7 @@ index 0000000..e57f0c4
 +      if (first && !leaders.has(first.from)) leaders.set(first.from, path)
 +    }
 +    const ranked = new Set([...leaders.keys(), ...sources.slice(0, limit)])
-+    await Promise.all(
-+      [...leaders.values()].slice(0, 3).map(path => combine(path, ranked))
-+    )
++    await combineBest([...leaders.values()], ranked)
 +  }
 +  // Spend only leftover probes on a single bridge. If two quotes already
 +  // work, retain them and require no increase in input, reserve or cost.
