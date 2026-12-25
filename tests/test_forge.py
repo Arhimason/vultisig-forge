@@ -53,6 +53,16 @@ class ForgeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "checksum"):
             verify.verify(self.target, self.pin, {})
 
+    def test_forge_version(self):
+        self.pack()
+        manifest = self.target / "extension/manifest.json"
+        data = json.loads(manifest.read_text())
+        self.assertEqual(data["version_name"], "v1.0.0-forge.1")
+        self.assertEqual(data["version"], "1.0.0.1")
+        forge.dump(manifest, dict(data, version="0.2.1"))
+        with self.assertRaisesRegex(ValueError, "Forge version"):
+            verify.verify(self.target, self.pin, {})
+
     def test_failed_promotion_restores_previous_release(self):
         self.pack()
         with self.assertRaises(FileNotFoundError):
@@ -77,6 +87,8 @@ class ForgeTests(unittest.TestCase):
             "0008-solana-swap-quotes",
             "0009-magic-payments",
             "0010-magic-invoice",
+            "0011-magic-auto-fast-sign",
+            "0012-forge-updates",
         ])
 
     def test_patch_conflict_records_first_failure(self):

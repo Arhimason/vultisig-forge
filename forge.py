@@ -14,6 +14,7 @@ from pathlib import Path
 
 from patchctl import ROOT, apply, git, series, sha
 from verify import verify
+from version import versions
 
 STATE = ROOT / ".forge"
 DIST = ROOT / "dist"
@@ -54,7 +55,15 @@ def pack(src, output, pin, patches):
     for name in entries:
         if not (extension / name).is_file():
             raise ValueError(f"Missing extension entry: {name}")
-    archive = output / f"vultisig-forge-{pin['tag']}.zip"
+    tag, version = versions(pin)
+    manifest.update(name="Vultisig Forge (unofficial)", short_name="Forge",
+                    version=version, version_name=tag,
+                    description="Unofficial Vultisig wallet fork with Magic payments. Experimental. Review the changes before use.")
+    manifest.pop("author", None)
+    dump(extension / "manifest.json", manifest)
+    shutil.copyfile(src / "LICENSE", extension / "LICENSE.upstream")
+    shutil.copyfile(ROOT / "NOTICE", extension / "NOTICE")
+    archive = output / f"vultisig-forge-{tag}.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for f in sorted(extension.rglob("*")):
             if f.is_file():
@@ -62,7 +71,7 @@ def pack(src, output, pin, patches):
     digest = sha(archive)
     dump(output / "upstream.json", pin)
     dump(output / "release.json", {
-        "upstream": pin, "patches": patches, "version": manifest["version"],
+        "upstream": pin, "patches": patches, "version": version, "tag": tag,
         "node": subprocess.check_output(["node", "-v"], text=True).strip(),
         "yarn": json.loads((src / "package.json").read_text())["packageManager"],
         "archive": archive.name, "sha256": digest,

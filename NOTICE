@@ -1,0 +1,7 @@
+Vultisig Forge is an unofficial, modified build of Vultisig.
+Upstream project by Vultisig contributors, licensed under Apache-2.0.
+https://github.com/vultisig/vultisig-windows
+Fork changes include fee settings, UI, Fast Vault caching and Magic payments.
+Source, modifications and exact upstream revision for this version:
+https://github.com/Arhimason/vultisig-forge/releases
+The upstream license is included in LICENSE.upstream.

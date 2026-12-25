@@ -1,0 +1,125 @@
+diff --git a/core/ui/vault/home/ForgeUpdate.tsx b/core/ui/vault/home/ForgeUpdate.tsx
+new file mode 100644
+index 0000000..7fde6f1
+--- /dev/null
++++ b/core/ui/vault/home/ForgeUpdate.tsx
+@@ -0,0 +1,99 @@
++import { borderRadius } from '@lib/ui/css/borderRadius'
++import { ArrowUpRightIcon } from '@lib/ui/icons/ArrowUpRightIcon'
++import { CloudDownloadIcon } from '@lib/ui/icons/CloudDownloadIcon'
++import { useEffect, useState } from 'react'
++import styled from 'styled-components'
++
++const repo = 'Arhimason/vultisig-forge'
++const interval = 6 * 60 * 60 * 1000
++
++async function latest() {
++  const key = 'forgeRelease'
++  const now = Date.now()
++  const cached = (
++    await chrome.storage.local.get<
++      Record<string, { time: number; tag: string }>
++    >(key)
++  )[key]
++  if (cached && cached.time <= now && now - cached.time < interval)
++    return cached.tag
++  const response = await fetch(
++    'https://api.github.com/repos/' + repo + '/releases/latest',
++    {
++      credentials: 'omit',
++      referrerPolicy: 'no-referrer',
++      signal: AbortSignal.timeout(6000),
++    }
++  )
++  if (!response.ok) return
++  const data: unknown = await response.json()
++  if (
++    !data ||
++    typeof data !== 'object' ||
++    !('tag_name' in data) ||
++    typeof data.tag_name !== 'string'
++  )
++    return
++  const tag = data.tag_name
++  await chrome.storage.local.set({ [key]: { time: now, tag } })
++  return tag
++}
++
++function newer(tag: string, version: string) {
++  const parts = /^v(\d{1,5})\.(\d{1,5})\.(\d{1,5})-forge\.(\d{1,5})$/.exec(tag)
++  if (!parts) return false
++  const current = version.split('.').map(Number)
++  for (const [i, n] of parts.slice(1).map(Number).entries()) {
++    if (n !== current[i]) return n > current[i]
++  }
++  return false
++}
++
++export function ForgeUpdate() {
++  const [tag, setTag] = useState('')
++  useEffect(() => {
++    const manifest = chrome.runtime.getManifest()
++    if (!manifest.version_name?.includes('-forge.')) return
++    let active = true
++    function check() {
++      void latest()
++        .then(next => {
++          if (active && next) setTag(newer(next, manifest.version) ? next : '')
++        })
++        .catch(() => undefined)
++    }
++    check()
++    const timer = setInterval(check, interval)
++    return () => {
++      active = false
++      clearInterval(timer)
++    }
++  }, [])
++  if (!tag) return null
++  return (
++    <Notice
++      data-testid="forge-update"
++      href={'https://github.com/' + repo + '/releases/tag/' + tag}
++      target="_blank"
++      rel="noopener noreferrer"
++    >
++      <CloudDownloadIcon /> Forge {tag} <ArrowUpRightIcon />
++    </Notice>
++  )
++}
++
++const Notice = styled.a`
++  display: flex;
++  align-items: center;
++  justify-content: center;
++  gap: 8px;
++  padding: 12px;
++  ${borderRadius.md};
++  color: white;
++  background: #6132bd;
++  font-size: 14px;
++  font-weight: 600;
++  &:hover {
++    background: #7342d0;
++  }
++`
+diff --git a/core/ui/vault/home/WalletHomePage.tsx b/core/ui/vault/home/WalletHomePage.tsx
+index 301e449..b60f0b5 100644
+--- a/core/ui/vault/home/WalletHomePage.tsx
++++ b/core/ui/vault/home/WalletHomePage.tsx
+@@ -10,6 +10,7 @@ import styled, { css } from 'styled-components'
+ import { BannerCarousel } from '../page/banners/BannerCarousel/BannerCarousel'
+ import { useHomePromoBanners } from '../page/banners/useHomePromoBanners'
+ import { VaultTabs } from '../page/components/VaultTabs/VaultTabs'
++import { ForgeUpdate } from './ForgeUpdate'
+ import { HomeHeaderSlot } from './HomeHeaderSlot'
+ import { HomePageContent } from './HomePageContent'
+ import { useHomePageScrollRef } from './useHomePageScrollRef'
+@@ -56,6 +57,7 @@ export const WalletHomePage = () => {
+       data-testid="vault-page"
+     >
+       <HomeHeaderSlot />
++      {isExtension && <ForgeUpdate />}
+       <Wrap wrap={PromptsWrapper}>
+         <BannerCarousel banners={banners} />
+       </Wrap>

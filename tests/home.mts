@@ -42,6 +42,7 @@ const multicall = encodeAbiParameters(parseAbiParameters('(bool,bytes)[]'), [
   [[true, usdc]],
 ])
 
+const future = 'v65535.0.0-forge.10'
 const reads = new Set<string>()
 const prices = new Set<string>()
 const resetReads = () => {
@@ -53,6 +54,8 @@ await context.route(/^https?:/, route => {
   const url = new URL(request.url())
   const path = url.pathname
   const send = (json: unknown) => route.fulfill({ json })
+  if (url.href === 'https://api.github.com/repos/Arhimason/vultisig-forge/releases/latest')
+    return send({ tag_name: future, html_url: 'https://example.invalid' })
   if (path.endsWith('/simple/price')) {
     const ids = (url.searchParams.get('ids') || '').split(',')
     ids.forEach(asset => prices.add(asset))
@@ -200,6 +203,15 @@ try {
   await page.addLocatorHandler(label('Not now'), () => label('Not now').click())
 
   await seed({ isCircleVisible: true })
+  await expect(id('forge-update')).toHaveAttribute(
+    'href', 'https://github.com/Arhimason/vultisig-forge/releases/tag/' + future
+  )
+  await page.evaluate(() => chrome.storage.local.set({
+    forgeRelease: { time: Date.now(), tag: chrome.runtime.getManifest().version_name },
+  }))
+  await reloadHome()
+  await expect(id('vault-action-swap')).toBeVisible()
+  await expect(id('forge-update')).toHaveCount(0)
   await balance(23)
   // Exceed upstream's 2-second idle deadline, even on a busy builder.
   await page.waitForTimeout(2200)

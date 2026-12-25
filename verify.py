@@ -3,6 +3,7 @@ import json
 import zipfile
 from pathlib import Path
 
+from version import versions
 from patchctl import ROOT, series, sha
 
 
@@ -12,7 +13,12 @@ def verify(output: Path, pin: dict, hashes: dict):
         raise ValueError("Different upstream pin")
     if release["patches"] != hashes:
         raise ValueError("Patch series differs from release")
-    name = f"vultisig-forge-{pin['tag']}.zip"
+    tag, version = versions(pin)
+    manifest = json.loads((output / "extension/manifest.json").read_text())
+    if (release.get("tag"), release["version"], manifest.get("version_name"), manifest["version"]) != (
+            tag, version, tag, version):
+        raise ValueError("Forge version mismatch")
+    name = f"vultisig-forge-{tag}.zip"
     archive = output / name
     digest = sha(archive)
     if release["archive"] != name or digest != release["sha256"]:
