@@ -1,3 +1,41 @@
+diff --git a/clients/extension/package.json b/clients/extension/package.json
+index 1207fda..5125e11 100644
+--- a/clients/extension/package.json
++++ b/clients/extension/package.json
+@@ -13,7 +13,7 @@
+     "build:typecheck": "tsc -b",
+     "build:app": "vite build",
+     "build:background": "cross-env CHUNK=background vite build",
+-    "build:content": "cross-env CHUNK=content vite build",
++    "build:content": "cross-env CHUNK=content vite build && cross-env CHUNK=magic vite build",
+     "build:inpage": "cross-env CHUNK=inpage vite build",
+     "build": "node scripts/clean-dist.mjs vultisig && cross-env NODE_OPTIONS=--max-old-space-size=8192 npm-run-all --serial build:typecheck build:app build:background build:content build:inpage && node scripts/assert-extension-brand.mjs vultisig && node scripts/assert-popup-entry-graph.mjs vultisig && node scripts/assert-chunk-namespaces.mjs vultisig",
+     "build:station": "node scripts/clean-dist.mjs station && cross-env NODE_OPTIONS=--max-old-space-size=8192 VULTISIG_EXTENSION_BRAND=station npm-run-all --serial build:typecheck build:app build:background build:content build:inpage && node scripts/qa-extension-brand.mjs station --dist dist-station --skip-browser && node scripts/assert-popup-entry-graph.mjs station && node scripts/assert-chunk-namespaces.mjs station",
+diff --git a/clients/extension/public/manifest.json b/clients/extension/public/manifest.json
+index fa83ef7..6a1a6e5 100644
+--- a/clients/extension/public/manifest.json
++++ b/clients/extension/public/manifest.json
+@@ -25,6 +25,12 @@
+     "type": "module"
+   },
+   "content_scripts": [
++    {
++      "matches": ["https://*/*"],
++      "exclude_matches": ["https://*.google.com/*"],
++      "js": ["magic.js"],
++      "run_at": "document_start"
++    },
+     {
+       "matches": [
+         "http://*/*",
+@@ -75,6 +81,7 @@
+     "clipboardWrite",
+     "notifications",
+     "sidePanel",
++    "scripting",
+     "storage",
+     "windows",
+     "tabs"
 diff --git a/clients/extension/src/background/index.ts b/clients/extension/src/background/index.ts
 index 7317821..c3eafb9 100644
 --- a/clients/extension/src/background/index.ts
@@ -12,10 +50,10 @@ index 7317821..c3eafb9 100644
  import { initExtensionBackground } from './common'
 diff --git a/clients/extension/src/background/magicPanel.ts b/clients/extension/src/background/magicPanel.ts
 new file mode 100644
-index 0000000..8d68d01
+index 0000000..0fce9bd
 --- /dev/null
 +++ b/clients/extension/src/background/magicPanel.ts
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,99 @@
 +import type { Pending } from '@core/ui/vault/swap/magic/session'
 +
 +// A primitive message cannot be relayed by the inpage provider's object bridge.
@@ -88,6 +126,32 @@ index 0000000..8d68d01
 +      .sendMessage(source.tab, { ticket: source.ticket, phase }, { frameId: 0 })
 +      .catch(() => undefined)
 +  }
++})
++
++// Static scripts cover new documents. Existing tabs may predate the extension
++// or its site permission. Restore only the isolated invoice listener there.
++async function restoreMagic() {
++  if ((await chrome.storage.local.get('magicOnPages')).magicOnPages === false)
++    return
++  const tabs = await chrome.tabs.query({ url: 'https://*/*', discarded: false })
++  for (const { id, url } of tabs) {
++    if (!id || !url || /(^|\.)google\.com$/i.test(new URL(url).hostname))
++      continue
++    void chrome.scripting
++      .executeScript({ target: { tabId: id }, files: ['magic.js'] })
++      // A tab can close or withhold site access during the query.
++      .catch(() => undefined)
++  }
++}
++
++chrome.runtime.onInstalled.addListener(restoreMagic)
++chrome.runtime.onStartup.addListener(restoreMagic)
++chrome.permissions.onAdded.addListener(permissions => {
++  if (permissions.origins?.length) void restoreMagic()
++})
++chrome.storage.local.onChanged.addListener(changes => {
++  if (changes.magicOnPages && changes.magicOnPages.newValue !== false)
++    void restoreMagic()
 +})
 diff --git a/clients/extension/src/components/side-panel/ManageMagic.tsx b/clients/extension/src/components/side-panel/ManageMagic.tsx
 new file mode 100644
@@ -226,27 +290,6 @@ index 0000000..7d80379
 +    }
 +  }, [vault, getWindowId])
 +}
-diff --git a/clients/extension/src/content/index.ts b/clients/extension/src/content/index.ts
-index e54c528..d77aa7f 100644
---- a/clients/extension/src/content/index.ts
-+++ b/clients/extension/src/content/index.ts
-@@ -1,6 +1,8 @@
- import { runBackgroundEventsContentAgent } from '@core/inpage-provider/background/events/content'
- import { runBridgeContentAgent } from '@lib/extension/bridge/content'
- 
-+import { listenForInvoice } from './invoice'
-+
- // On Chrome, `inpage.js` is loaded as a separate `world: "MAIN"` content
- // script (see manifest.json) so the browser injects it at document_start,
- // before any page script runs. Dynamically appending a <script
-@@ -36,6 +38,7 @@ if (__IS_FIREFOX_EXTENSION_BUILD__) {
- try {
-   runBridgeContentAgent()
-   runBackgroundEventsContentAgent()
-+  listenForInvoice()
- } catch (error) {
-   console.error('Error setting up extension communications:', error)
- }
 diff --git a/clients/extension/src/content/invoice.ts b/clients/extension/src/content/invoice.ts
 new file mode 100644
 index 0000000..8fe9de2
@@ -478,10 +521,10 @@ index 0000000..85ec74c
 +}
 diff --git a/clients/extension/src/content/magicButton.ts b/clients/extension/src/content/magicButton.ts
 new file mode 100644
-index 0000000..b63c5b2
+index 0000000..81b242d
 --- /dev/null
 +++ b/clients/extension/src/content/magicButton.ts
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,224 @@
 +import {
 +  addressPattern,
 +  invoiceText,
@@ -576,6 +619,7 @@ index 0000000..b63c5b2
 +  let ticket: string | undefined
 +  let enabled = false
 +  let timer: number | undefined
++  let retries = 0
 +  function remove() {
 +    host.remove()
 +    identity = ''
@@ -599,7 +643,14 @@ index 0000000..b63c5b2
 +      links: Element[] = []
 +    const page = read(elements, links)
 +    const found = page && suggestion(page, elements, links[0])
-+    if (!found) return remove()
++    if (!found) {
++      // Overlays and Web Animations can hide a bill without mutating the DOM.
++      if (timer === undefined && retries < 2) {
++        retries++
++        timer = window.setTimeout(runScan, retries * 1200)
++      }
++      return remove()
++    }
 +    if (found.identity !== identity) {
 +      identity = found.identity
 +      ticket = crypto.randomUUID()
@@ -631,12 +682,16 @@ index 0000000..b63c5b2
 +      })
 +      .catch(() => setPhase('error'))
 +  })
++  function runScan() {
++    timer = undefined
++    refresh()
++  }
 +  function schedule() {
-+    if (timer !== undefined || document.visibilityState !== 'visible') return
-+    timer = window.setTimeout(() => {
-+      timer = undefined
-+      refresh()
-+    }, 450)
++    if (!enabled || document.visibilityState !== 'visible') return
++    if (timer !== undefined && !retries) return
++    window.clearTimeout(timer)
++    retries = 0
++    timer = window.setTimeout(runScan, 450)
 +  }
 +  const observer = new MutationObserver(schedule)
 +  function stop() {
@@ -647,6 +702,10 @@ index 0000000..b63c5b2
 +    document.removeEventListener('visibilitychange', schedule)
 +    window.removeEventListener('scroll', schedule, true)
 +    window.removeEventListener('resize', schedule)
++    window.removeEventListener('pageshow', schedule)
++    window.removeEventListener('focus', schedule)
++    document.removeEventListener('animationend', schedule, true)
++    document.removeEventListener('transitionend', schedule, true)
 +    remove()
 +  }
 +  function toggle(value: unknown) {
@@ -670,6 +729,10 @@ index 0000000..b63c5b2
 +    document.addEventListener('visibilitychange', schedule)
 +    window.addEventListener('scroll', schedule, true)
 +    window.addEventListener('resize', schedule)
++    window.addEventListener('pageshow', schedule)
++    window.addEventListener('focus', schedule)
++    document.addEventListener('animationend', schedule, true)
++    document.addEventListener('transitionend', schedule, true)
 +    schedule()
 +  }
 +  chrome.storage.local.onChanged.addListener(changes => {
@@ -685,6 +748,29 @@ index 0000000..b63c5b2
 +        setPhase(phase)
 +    },
 +  }
++}
+diff --git a/clients/extension/src/magic/index.ts b/clients/extension/src/magic/index.ts
+new file mode 100644
+index 0000000..f7fef45
+--- /dev/null
++++ b/clients/extension/src/magic/index.ts
+@@ -0,0 +1,17 @@
++import { listenForInvoice } from '../content/invoice'
++
++// The manifest and a recovery injection may reach the same isolated world.
++// Keep the guard off the shared DOM so the website cannot set it.
++if (
++  window === top &&
++  location.protocol === 'https:' &&
++  !/(^|\.)google\.com$/i.test(location.hostname) &&
++  !Reflect.has(globalThis, 'forgeInvoiceListener')
++) {
++  // An invalidated content script can leave its closed shadow host behind.
++  document
++    .querySelectorAll('span[data-vultisig-magic=""]:empty')
++    .forEach(host => host.remove())
++  listenForInvoice()
++  Reflect.set(globalThis, 'forgeInvoiceListener', true)
 +}
 diff --git a/clients/extension/src/navigation/views/ExtensionSettingsView.tsx b/clients/extension/src/navigation/views/ExtensionSettingsView.tsx
 index 9554a79..d8513a3 100644
@@ -711,6 +797,20 @@ index 9554a79..d8513a3 100644
 +    }
    />
  )
+diff --git a/clients/extension/vite.config.ts b/clients/extension/vite.config.ts
+index ceb2d03..8c843a4 100644
+--- a/clients/extension/vite.config.ts
++++ b/clients/extension/vite.config.ts
+@@ -222,6 +222,9 @@ export default defineConfig(async ({ mode }) => {
+     let plugins: PluginOption[] = []
+ 
+     switch (chunk) {
++      case 'magic':
++        format = 'iife'
++        break
+       case 'background':
+         // Required, NOT redundant: `wasm()` emits top-level `await` for WASM
+         // instantiation, and without `topLevelAwait()` the background service
 diff --git a/core/ui/navigation/CoreView.ts b/core/ui/navigation/CoreView.ts
 index cb07912..ff7c36d 100644
 --- a/core/ui/navigation/CoreView.ts
@@ -1437,3 +1537,15 @@ index 85439ba..a7309ac 100644
    asset: string
    value: string
    address: string
+diff --git a/knip.json b/knip.json
+index f44107c..b6f2b1b 100644
+--- a/knip.json
++++ b/knip.json
+@@ -85,6 +85,7 @@
+         "src/background/index.ts",
+         "src/background/firefox.ts",
+         "src/content/index.ts",
++        "src/magic/index.ts",
+         "src/inpage/index.ts",
+         "src/pages/popup.tsx",
+         "scripts/*.{js,mjs,cjs,ts}",

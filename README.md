@@ -22,7 +22,9 @@ Download **Update Forge** for Windows x64, Linux x64 or macOS (Intel or Apple Si
 
 ## Pay with Magic
 
-On supported HTTPS payment pages, click the purple **Pay with Magic** button to open the Chrome side panel alongside the invoice. You can turn the button off under **Settings → Quick settings → Magic on payment pages**.
+On supported HTTPS payment pages, click the purple **Pay with Magic** button to open the Chrome side panel alongside the invoice. Magic looks for invoices as soon as the page opens, even before you open the wallet. You can turn the button off under **Settings → Quick settings → Magic on payment pages**.
+
+If the button only appears after clicking the extension icon, check **Site access** in Chrome. Choose **On specific sites** and add the payment site. With **On click**, Chrome requires a click in each new tab. Forge uses the `scripting` permission to restore the button on already open pages when you grant access, install an update or restart Chrome.
 
 You can also open **Magic** next to **Swap** in the wallet. This works for QR-only invoices too. When Magic detects a single invoice, it fills in the details and starts comparing routes. Check the network, token, recipient and amount against the invoice. Keep the payment page visible until signing.
 
