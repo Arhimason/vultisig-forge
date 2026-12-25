@@ -81,6 +81,7 @@ const fee = {
   priceProviderId: 'bnb',
   price: 1,
   gas: 5n,
+  balance: 20000n,
 }
 const token = { ...fee, id: '0xAb', priceProviderId: undefined }
 const route = {
@@ -479,4 +480,68 @@ it('counts approval and reset costs in the refreshed gas warning', async () => {
   expect(eligible(plan, prefs)).toBe(true)
   expect(await check(false)).toBe(true)
   expect(await check(true)).toBe(false)
+})
+
+const sol = {
+  ...fee,
+  chain: 'Solana',
+  decimals: 9,
+  priceProviderId: 'solana',
+  price: 100,
+  keep: 890880n,
+  balance: 100000000n,
+}
+it('excludes the retained SOL minimum from the automatic fee cap exactly once', async () => {
+  prices.mockResolvedValue({ solana: 100 })
+  // A $7 payment has a $1.21 cap. The wallet minimum is still on hand.
+  const amount = 70000000n
+  const cap = 12100000n
+  const plan = {
+    ...route,
+    amount,
+    dest: sol,
+    fee: sol,
+    assets: [sol],
+    sendGas: sol.keep + cap,
+  }
+  expect(eligible(plan, prefs)).toBe(true)
+  expect(eligible({ ...plan, sendGas: plan.sendGas + 1n }, prefs)).toBe(false)
+  expect(eligible({ ...plan, sendGas: sol.keep - 1n }, prefs)).toBe(false)
+  const grant = authorize('test', entry.goal, plan, prefs)
+  const check = fee =>
+    checkBudget(grant, { ...entry, baseUsd: 7 }, plan, payload, fee)
+  expect(await check(cap)).toBe(true)
+  expect(await check(cap + 1n)).toBe(false)
+})
+
+it('retains the SOL minimum after a refreshed native or SPL send fee', async () => {
+  prices.mockResolvedValue({ solana: 100, 'usd-coin': 1 })
+  for (const native of [true, false]) {
+    const amount = native ? 70000000n : 7000000n
+    const sendGas = sol.keep + 6000n
+    const gas = { ...sol, balance: sendGas + (native ? amount : 0n) }
+    const dest = native
+      ? gas
+      : {
+          ...gas,
+          id: 'test-spl',
+          priceProviderId: 'usd-coin',
+          decimals: 6,
+          price: 1,
+          balance: amount,
+        }
+    const plan = {
+      ...route,
+      amount,
+      dest,
+      fee: gas,
+      assets: native ? [gas] : [gas, dest],
+      sendGas,
+    }
+    const grant = authorize('test', entry.goal, plan, prefs)
+    const check = fee =>
+      checkBudget(grant, { ...entry, baseUsd: 7 }, plan, payload, fee)
+    expect(await check(6000n)).toBe(true)
+    expect(await check(6001n)).toBe(false)
+  }
 })

@@ -739,10 +739,10 @@ index 029d01f..fbdb77b 100644
      <KeysignMutationListenerProvider
 diff --git a/core/ui/vault/swap/magic/autoSign.ts b/core/ui/vault/swap/magic/autoSign.ts
 new file mode 100644
-index 0000000..aa887f7
+index 0000000..759e647
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/autoSign.ts
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,228 @@
 +import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
 +import { getErc20Prices } from '@vultisig/core-chain/coin/price/evm/getErc20Prices'
 +import { getCoinPrices } from '@vultisig/core-chain/coin/price/getCoinPrices'
@@ -790,7 +790,10 @@ index 0000000..aa887f7
 +
 +// Never offset a fee with a projected gain on another swap.
 +function costs(r: Route, fee?: bigint) {
-+  const send = !r.steps.length && fee !== undefined ? fee : r.sendGas
++  // The wallet minimum stays in the account. A refreshed fee excludes it.
++  const keep = r.fee.keep ?? 0n
++  if (r.sendGas < keep) return Infinity
++  const send = !r.steps.length && fee !== undefined ? fee : r.sendGas - keep
 +  return (
 +    usd(r.fee, send) +
 +    r.steps.reduce((sum, s, i) => {
@@ -909,6 +912,11 @@ index 0000000..aa887f7
 +  const count = approval ? (approval.resetAllowanceFirst ? 3n : 2n) : 1n
 +  const totalFee = fee * count
 +  if (step?.reserve !== undefined && totalFee > step.reserve) return false
++  if (!step) {
++    const debit = route.dest.id ? 0n : route.amount
++    if (route.fee.balance < debit + totalFee + (route.fee.keep ?? 0n))
++      return false
++  }
 +  const assets = new Set(assetsFor(route))
 +  const ids = [...assets].flatMap(a =>
 +    a?.priceProviderId ? [a.priceProviderId] : []
