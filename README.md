@@ -1,52 +1,77 @@
 # Vultisig Forge
 
-Личный форк Chrome-расширения [vultisig/vultisig-windows](https://github.com/vultisig/vultisig-windows). В репозитории хранятся [точная база](upstream.json), [серия патчей](patches/README.md), [обновления после релиза](docs/backports.md), [результаты проверок](docs/validation.md) и сборщик. Исходный репозиторий скачивается при сборке. Изменения не публикуются автоматически.
+An experimental, unofficial fork of the [Vultisig Chrome extension](https://github.com/vultisig/vultisig-windows). Its main feature is **Magic**, a way to pay an invoice using assets you already hold across different networks.
 
-## Установка и обновления
+Say you need to send 100 USDT on BSC. You have 40 USDT there and USDC on Solana. Magic looks for a way to cover the difference, checks whether you have enough BNB for gas, and shows the swaps, fees and final transfer together. You choose which assets it can use.
 
-**[Скачать выпуск Forge](https://github.com/Arhimason/vultisig-forge/releases/latest)** · [Инструкция, проверка подписи и откат](docs/releases.md)
+**[Download the latest release](https://github.com/Arhimason/vultisig-forge/releases/latest)** · [Pay with Magic](#pay-with-magic) · [Build from source](#build-from-source)
 
-Это экспериментальный неофициальный форк. Начните с отдельного профиля Chrome и пустого тестового vault. Убедитесь, что понимаете последствия Auto Fast Sign, шестичасового кеша пароля и удаления парных подтверждений Send и Swap. Проверки Forge не подтверждают восстановление резервных копий или исполнение сделок.
+## Install in Chrome
 
-Распакуйте проверенный ZIP в постоянный каталог `extension` или запустите проверенную утилиту Update Forge. В `chrome://extensions` включите режим разработчика и загрузите этот каталог. При локальной сборке выберите `dist/extension`. Не включайте две копии Vultisig в одном профиле.
+1. Download the `vultisig-forge-…zip` asset from the latest release. The **Source code** archives contain the builder.
+2. [Verify the download](#verify-a-download) and extract it into a permanent folder named `extension`. You should see `manifest.json` directly inside it.
+3. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and select that folder.
 
-При открытии Wallet расширение проверяет новые релизы через публичный API GitHub. Ответ кешируется на шесть часов. Для установки закройте Chrome и запустите Update Forge рядом с папкой `extension`. Не удаляйте расширение из браузера.
+For a first look, use a separate Chrome profile and an empty test vault. Forge changes how payments are approved, and its automated tests use simulated transactions.
 
-## Оплата через Magic
+### Updates
 
-На странице счёта по HTTPS рядом с реквизитами может появиться фиолетовая кнопка **Оплатить через Magic**. Нажмите её, чтобы открыть Magic в боковой панели Chrome рядом со счётом. Показ кнопки включён по умолчанию. Его можно отключить в **Настройки → Быстрые настройки → Magic на страницах оплаты**. Это не меняет действие значка расширения.
+Wallet checks GitHub for releases and caches the result for six hours. When a new version is available, a link opens the release notes. You decide when to install it.
 
-Если кнопки нет, например на странице только с QR, откройте расширение с панели Chrome и нажмите **Magic** слева от **Swap** или выберите **Swap → ✦ Magic**. Если удалось [распознать один счёт](patches/0010-magic-invoice.md), Magic заполнит реквизиты и начнёт расчёт. Проверьте сайт, сеть, адрес и сумму в кошельке. Если подтверждения QR нет, Magic могла использовать только текст страницы. Оставьте вкладку активной и счёт видимым до подписи.
+Download **Update Forge** for Windows x64, Linux x64 or macOS (Intel or Apple Silicon). Keep the verified utility next to the `extension` folder. Finish any active payments, close Chrome and run the utility. It checks the release signature and archive checksum, installs the update in place and keeps the previous version for rollback. It can also handle the first installation.
 
-1. Если реквизиты не заполнились, в режиме «Оплатить» выберите токен и сеть, проверьте контракт, укажите сумму и адрес без memo или тега. Для своего адреса используйте «Пополнить себе» и укажите итоговый баланс. Добавьте нужные активы в Wallet заранее.
-2. Быстрый поиск проверит возможность прямого перевода, затем до двух источников для обмена. Расширенный поиск может объединить несколько активов или пройти через монету сети. Раскройте список источников, чтобы исключить активы. По умолчанию разрешены все видимые активы кошелька с доступными котировками и ценой.
-3. Запас по умолчанию составляет 0,5% от недостающей суммы. Например, при наличии 40 из 100 USDT поиск ориентируется на получение ещё 60,30 USDT. Резерв газа считается отдельно. Если необходим газ, первым шагом может быть его покупка.
-4. При ручном вводе нажмите **Сравнить маршруты**. Проверьте адрес, сумму, сеть и расходы. Для внешней оплаты через Fast Vault при известных ценах и допустимых расходах галочка [Auto Fast Sign](patches/0011-magic-auto-fast-sign.md) стоит по умолчанию до 100 USD включительно. Выше порога её можно поставить вручную для этого платежа. Если галочка установлена, кнопка **Подписать и оплатить** разрешает подпись обменов и перевода по показанному маршруту. Если снять галочку, **Запуск маршрута** откроет ручное подтверждение каждого шага. Оставьте Magic открытой до завершения.
-5. После завершения видны расходы в USD и процентах. В «Подробностях маршрута» можно раскрыть каждую операцию и посмотреть комиссии и хеши. Информация хранится до запуска новой задачи, перезапуска Chrome или перезагрузки расширения.
-6. Если окно закрылось, откройте Magic снова. Для операции с сохранённым хешем проверка продолжится. Если подпись прервалась, сверьтесь с историей. Сброс задачи не отменяет переводы. [Алгоритм и ограничения](patches/0009-magic-payments.md).
+## Pay with Magic
 
-### Настройки Auto Fast Sign
+On supported HTTPS payment pages, click the purple **Pay with Magic** button to open the Chrome side panel alongside the invoice. You can turn the button off under **Settings → Quick settings → Magic on payment pages**.
 
-В быстрых настройках можно выключить автоматизацию, изменить порог для галочки по умолчанию и начальное состояние галочки запоминания пароля. На обмены и комиссии допускаются расчётные расходы до 3% платежа плюс 1 USD. Реальные расходы могут отличаться. Если после пересчёта потребуется другой маршрут или проверка не пройдёт, остановитесь и проверьте уже выполненные операции.
+You can also open **Magic** next to **Swap** in the wallet. This works for QR-only invoices too. When Magic detects a single invoice, it fills in the details and starts comparing routes. Check the network, token, recipient and amount against the invoice. Keep the payment page visible until signing.
 
-Если в обзоре операции Blockaid временно недоступен, Auto Fast Sign повторит запрос проверки с паузами 1, 2 и 4 секунды. Предупреждение о риске или исчерпание попыток остановит автоподпись. Остановитесь и проверьте реквизиты и историю. Сохранённый пароль сам по себе не разрешает автоматическое продолжение.
+1. **Choose a goal.** Use **Pay an address** for a transfer without a memo or tag. Use **Top up my wallet** to set a target balance on your own address. Add the destination asset and its network coin to Wallet first.
+2. **Choose funding sources.** Under **Allowed sources**, exclude any assets you want to keep. **Quick** checks for a direct transfer and considers up to two swap sources. **Extended** can combine several assets or swap through the network coin.
+3. **Compare routes.** Review the estimated cost and any gas top-up. The default buffer is 0.5% of the shortfall. In the example above, Magic aims to acquire 60.30 USDT to cover the missing 60. Any excess stays in your wallet.
+4. **Start the route.** Keep Magic open while it tracks each step. Open **Route details** to see fees and transaction hashes.
 
-## Что проверить
+Magic handles one active route per vault. If you close it, reopen Magic to resume tracking transactions with a saved hash. If signing was interrupted, check the transaction history before starting over. Clearing a route leaves submitted transactions in place.
 
-- **Fast Sign**. Галочка «Запомнить пароль на 6 часов» по умолчанию включена при автоматическом запуске в Magic и выключена при ручном. Пароль общий для всех операций Fast Vault. Пока пароль сохранён, любой с доступом к разблокированному кошельку может подтвердить операцию без пароля. При уходе блокируй кошелёк. Закрытие окна расширения не очищает пароль.
+### Auto Fast Sign
 
-- **Wallet**. Рекламные карточки на главной и предложение QBTC на странице Bitcoin скрыты. Напоминания о резервной копии и миграции по-прежнему зависят от состояния хранилища. В формах Fast Vault и Secure Vault больше нет кнопки Add Referral.
-- **Settings**. Вариант B сохраняет быстрые настройки, безопасность, общие параметры и номер версии. Скрыты скидки VULT, Community, Support, Legal и пункт Referral Code в Vault Settings. Управление собственным реферальным THORName через это меню тоже скрыто. Сохранённый код остаётся на месте.
-- **Settings → Home display**. При раздельных итогах Wallet откладывает загрузку позиций до открытия Earn. В режиме Wallet + DeFi общий баланс запрашивает данные сразу. Открытый Earn и общий баланс используют штатные запросы Vultisig. Даже если скрыть Circle через Earn → Chains, при загрузке сводки возможна передача публичного адреса Ethereum на `/circle/wallet`.
-- **Earn → Tron**. Здесь остаются Energy, Bandwidth, Freeze, Unfreeze и Claim для доступных к получению TRX. Страница Tron в Wallet тоже показывает ресурсы при открытии.
-- **Swap → Market → значок настроек**. Внутри есть Slippage Tolerance, Use External Recipient и Gas limit для EVM. Select route появляется при наличии нескольких предложений. Для ARB → USDC в Arbitrum One в ходе проверки отвечало несколько провайдеров.
-- **Settings → Vault Settings → Advanced → Custom RPCs**. Поддерживаются штатные сети SDK, включая Ethereum и Arbitrum. Используй только доверенные адреса RPC. Проверка сети при сохранении осталась штатной.
-- В деталях заявки проверь комиссию кошелька и отдельные расходы сети и протокола. Для проверки котировки достаточно остановиться перед подписью. Сравнивай также сумму получения. При непонятных начислениях отмени операцию.
-- **Swap и Send**. Парные подтверждения суммы и адреса убраны в расширении. Ручная подпись и проверка лимитного ордера остаются. Исправлена обработка котировок LI.FI и SwapKit из Solana, включая USDC → USDT в BSC. Доступность маршрутов зависит от суммы и ответа провайдера.
+For eligible Fast Vault payments, **Sign and pay** authorizes the swaps and final transfer on the displayed route. Clear the checkbox to approve each step yourself. Secure Vault and transfers to your own wallet use manual approval.
 
-## Сборка
+| Payment value | Default selection |
+| --- | --- |
+| Up to and including $100 | On |
+| Above $100 | Off, with the option to enable it for this payment |
 
-Испытано под Linux. Нужны Git, Bash, Python 3.11+, Node.js 24 и зависимости Chromium. Сценарий находит установленный Node 24 в NVM. Yarn 4 берётся из закреплённого репозитория, Chromium для тестов устанавливается в `.forge/browsers`. Нужны доступ к GitHub, npm, CDN Playwright и несколько ГБ диска. Большая сборка Vite требует запаса свободной RAM.
+The threshold controls the checkbox. You can change it in quick settings or disable Auto Fast Sign entirely. Magic also checks prices and allows estimated swap costs and fees of up to 3% of the payment plus $1. Actual costs can vary.
+
+During automatic signing, **Remember password for 6 hours** is checked by default. The saved password works across the entire Fast Vault, including actions outside Magic. Permission to sign automatically only lasts for the open route.
+
+If Blockaid temporarily fails to scan a step during review, Magic retries the scan after 1, 2 and 4 seconds. A risk warning stops automatic signing immediately. If all attempts fail, Magic explains why it paused and leaves the step for manual review. Only the scan is retried.
+
+## Other changes
+
+- **Swaps** request a zero wallet fee. Network fees, provider fees and spreads still apply. Forge also adjusts LI.FI and SwapKit quotes from Solana.
+- **Send and Swap** skip the two amount and address confirmation checkboxes. Manual signing and limit order review remain available.
+- **Advanced settings** expose slippage, external recipients, EVM gas limits and custom RPCs.
+- **Wallet** hides promotions and simplifies the settings menu. With separate balance totals, Earn data loads when you open Earn. The combined Wallet + DeFi view loads both immediately.
+
+## Verify a download
+
+Download `SHA256SUMS` and `SHA256SUMS.sig` from the same release as your ZIP or updater. Save the [Forge public key](updater/release.pub) as `release.pub`. On first use, confirm its fingerprint with the maintainer through a separate channel. Keep that copy for future releases.
+
+Run these commands in the download folder with OpenSSL 3 and GNU coreutils. Look for a successful signature check and an `OK` next to the file you plan to use.
+
+```sh
+sha256sum release.pub
+openssl pkeyutl -verify -pubin -inkey release.pub -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+## Build from source
+
+This repository contains the builder and a [series of patches](patches/README.md). Each build downloads the [pinned upstream revision](upstream.json), verifies the commit, applies the [backports](docs/backports.md) and installs dependencies using the upstream Yarn lockfile. SDK changes stay in the isolated build directory.
+
+Tested on Linux with Bash, Git, Python 3.11+, Node.js 24 and Chromium system dependencies. The script can find Node 24 through NVM. It uses the upstream copy of Yarn 4 and installs Chromium in `.forge/browsers`. Allow several GB of disk space and network access to GitHub, npm and Playwright's CDN.
 
 ```sh
 ./build.sh check
@@ -54,26 +79,20 @@
 python3 -B verify.py
 ```
 
-Дополнительный прогон `./build.sh --live` делает реальные запросы котировок с синтетическими адресами. Тест диагностический, он допускает недоступность отдельных пар, требует хотя бы один маршрут и проверяет все полученные результаты. Никаких исходных данных пользователя ему не нужно.
+The build runs focused tests, compiles the extension and opens it in disposable Chromium profiles. It replaces `dist` only after the checks pass. Load `dist/extension` in Chrome to use your local build.
 
-Сборщик проверяет SHA после checkout, запускает `yarn install --immutable`, индексирует четыре приватные копии модулей SDK и последовательно применяет патчи. Изменения SDK действуют в этой сборке. Временная папка сборки удаляется после завершения. Перенос на новый тег описан в [регламенте](docs/maintenance.md).
+| Path | Contents |
+| --- | --- |
+| `dist/extension/` | Unpacked Manifest V3 extension |
+| `dist/vultisig-forge-v*.zip` | Extension archive with the manifest at the root |
+| `dist/release.json` | Upstream revision, tool versions, patch hashes and archive checksum |
+| `dist/SHA256SUMS` | ZIP checksum for `sha256sum -c SHA256SUMS` inside `dist` |
+| `.forge/previous-dist/` | Previous successful build |
+| `.forge/candidate/` | Trial build from `./build.sh trial --tag vX.Y.Z` |
+| `.forge/conflict.json` | First patch conflict, if any |
 
-Перед заменой выпуска выполняются тесты SDK, профильные тесты UI, модульные тесты расширения, штатная production-сборка и запуск Chromium с одноразовыми хранилищами. [Проверка главного экрана](tests/home.mts) проверяет отложенную загрузку Earn, оба режима баланса и меню на локальных ответах сетей. Рабочая папка остаётся на месте при ошибке подготовки. Сборщик не устанавливает расширение в пользовательский браузер.
+Run `python3 -B -m unittest discover -s tests -v` to test the builder. Use `./build.sh --live` to request live swap quotes with synthetic addresses. Run `./build.sh stats` to see patch history and conflicts.
 
-| Путь | Назначение |
-|---|---|
-| `dist/extension/` | Распакованное расширение MV3 |
-| `dist/vultisig-forge-v*.zip` | Архив с manifest.json в корне |
-| `dist/release.json` | SHA upstream, версии Node и Yarn, хеши патчей и архива |
-| `dist/SHA256SUMS` | Проверка ZIP через `cd dist && sha256sum -c SHA256SUMS` |
-| `.forge/previous-dist/` | Предыдущий успешный выпуск |
-| `.forge/candidate/` | Результат `./build.sh trial --tag vX.Y.Z` |
-| `.forge/conflict.json` | Первый конфликт применения серии |
+Further reading in Russian · [Validation results](docs/validation.md) · [Patch maintenance](docs/maintenance.md) · [Releases and rollback](docs/releases.md)
 
-Проверка кода сборщика запускается командой `python3 -B -m unittest discover -s tests -v`. Тест конфликта намеренно создаёт неприменимый diff во временном репозитории.
-
-## Происхождение
-
-База распространяется под Apache-2.0. Копия лицензии находится в `LICENSE.upstream`. Изменения личной сборки перечислены в [описании серии](patches/README.md). Этот проект не является официальным выпуском Vultisig.
-
-История конфликтов доступна через `./build.sh stats`. См. [регламент](docs/maintenance.md#история-конфликтов).
+The upstream project is licensed under [Apache 2.0](LICENSE.upstream). See [NOTICE](NOTICE) for attribution and a summary of Forge changes.
