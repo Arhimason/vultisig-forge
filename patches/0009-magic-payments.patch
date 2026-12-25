@@ -1741,18 +1741,20 @@ index 0000000..ebf4a71
 +  useTranslation().i18n.language?.startsWith('ru') ? ru : en
 diff --git a/core/ui/vault/swap/magic/plan.ts b/core/ui/vault/swap/magic/plan.ts
 new file mode 100644
-index 0000000..81c65cd
+index 0000000..f72a494
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/plan.ts
-@@ -0,0 +1,359 @@
+@@ -0,0 +1,410 @@
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +import type { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
 +
 +export type Asset = AccountCoin & {
 +  balance: bigint
 +  price: number
-+  // Cost reserved in native units for one outgoing operation.
++  // Fallback per operation, wallet floor held once, and live legacy gas price.
 +  gas: bigint
++  keep?: bigint
++  gasPrice?: bigint
 +  excluded?: boolean
 +}
 +
@@ -1763,13 +1765,20 @@ index 0000000..81c65cd
 +  output: bigint
 +  provider: string
 +  quote?: BoundSwapQuote
++  reserve?: bigint
++  networkFee?: bigint
++  nativeExtra?: bigint
 +  kind: 'gas' | 'swap' | 'via'
 +}
 +type Quote = (
 +  from: Asset,
 +  to: Asset,
 +  amount: bigint
-+) => Promise<Pick<Step, 'output' | 'provider' | 'quote'> | null>
++) => Promise<Pick<
++  Step,
++  'output' | 'provider' | 'quote' | 'reserve' | 'networkFee' | 'nativeExtra'
++> | null>
++export const stepReserve = (step: Step) => step.reserve ?? step.from.gas
 +type Plan = { steps: Step[]; cost: number }
 +export const key = (coin: AccountCoin) =>
 +  JSON.stringify([coin.chain, coin.id ?? '', coin.address])
@@ -1802,20 +1811,30 @@ index 0000000..81c65cd
 +async function sizeSwap(
 +  from: Asset,
 +  to: Asset,
-+  cap: bigint,
++  available: bigint,
 +  need: bigint,
 +  quote: Quote,
 +  kind: Step['kind'],
 +  attempts = 4,
 +  floorUsd = 0
 +) {
++  // Quote against the possible spend first. Only the exact input of a
++  // quote that also covers its own fee can be used in a route.
++  let cap =
++    from.id || from.keep || from.gasPrice ? available : available - from.gas
 +  if (cap <= 0n || need <= 0n || !(from.price > 0 && to.price > 0)) return
++  // A local token -> native swap also spends some of its target coin.
++  // Size for the net credit, while requiring pre-existing gas before execution.
++  const local = kind === 'swap' && from.chain === to.chain && !to.id
 +  const seed = Math.ceil(
-+    (Math.max(floorUsd, usd(to, need)) / from.price) * Number(unit(from))
++    (Math.max(floorUsd, usd(to, local ? need + from.gas : need)) / from.price) *
++      Number(unit(from))
 +  )
 +  if (!Number.isFinite(seed)) return
 +  let input = min(cap, BigInt(Math.max(1, seed)))
 +  let best: Step | undefined
++  let bestCredit = 0n
++  let resized = false
 +  for (let i = 0; i < attempts; i++) {
 +    const result = await quote(from, to, input)
 +    if (!result || result.output <= 0n) {
@@ -1834,14 +1853,31 @@ index 0000000..81c65cd
 +    )
 +      break
 +    const step = { from, to, input, kind, ...result }
-+    if (result.output >= need) {
-+      if (!best || best.output < need || input < best.input) best = step
-+      if (result.output * 1000n <= need * 1001n) break
-+    } else {
-+      if (!best || best.output < result.output) best = step
-+      if (input === cap) break
++    const fee = stepReserve(step)
++    if (fee <= 0n) break
++    if (!from.id && input + fee > available) {
++      cap = available - fee
++      if (cap <= 0n) break
++      input = cap
++      // A different input needs a new bound quote, even for a tiny top-up.
++      if (!resized) attempts++
++      resized = true
++      continue
 +    }
-+    const next = min(cap, ceil(input * need * 10005n, result.output * 10000n))
++    const debit = local ? fee : 0n
++    const credit = result.output - debit
++    if (
++      (bestCredit < need && credit > bestCredit) ||
++      (best && credit >= need && input < best.input)
++    ) {
++      best = step
++      bestCredit = credit
++    }
++    if (credit >= need ? credit * 1000n <= need * 1001n : input === cap) break
++    const next = min(
++      cap,
++      ceil(input * (need + debit) * 10005n, result.output * 10000n)
++    )
 +    if (
 +      next === input ||
 +      (next > input && next > BigInt(Math.max(1, seed)) * 2n && kind !== 'gas')
@@ -1898,7 +1934,7 @@ index 0000000..81c65cd
 +        n +
 +        (s.to === coin ? s.output : 0n) -
 +        (s.from === coin ? s.input : 0n) -
-+        (native(s.from) === coin ? s.from.gas : 0n),
++        (native(s.from) === coin ? stepReserve(s) : 0n),
 +      coin.balance
 +    )
 +  const deficit = amount + (target === fee ? sendGas : 0n) - target.balance
@@ -1906,10 +1942,13 @@ index 0000000..81c65cd
 +  const reserved = (coin: Asset) =>
 +    (coin === target ? amount + extra : 0n) + (coin === fee ? sendGas : 0n)
 +  const free = (a: Asset, steps: Step[]) => balance(a, steps) - reserved(a)
++  const spendable = (a: Asset, steps: Step[]) =>
++    min(free(a, steps), balance(a, steps) - (a.keep ?? 0n))
 +  const priority = (a: Asset) => {
 +    const covers =
-+      usd(a, a.balance - (a.id ? 0n : a.gas)) >= usd(target, deficit + extra)
-+    const funded = native(a)!.balance >= a.gas
++      usd(a, spendable(a, []) - (a.id ? 0n : a.gas)) >=
++      usd(target, deficit + extra)
++    const funded = spendable(native(a)!, []) >= a.gas
 +    const stable = ['USDC', 'USDT', 'DAI'].includes(a.ticker.toUpperCase())
 +    return (
 +      (covers ? 8 : 0) +
@@ -1937,7 +1976,7 @@ index 0000000..81c65cd
 +      (sum, s) =>
 +        sum +
 +        usd(s.from, s.input) +
-+        usd(native(s.from)!, s.from.gas) -
++        usd(native(s.from)!, s.networkFee ?? stepReserve(s)) -
 +        usd(s.to, s.output),
 +      0
 +    )
@@ -1947,12 +1986,12 @@ index 0000000..81c65cd
 +    const donors = sources.filter(
 +      a =>
 +        a.chain !== gas.chain &&
-+        free(native(a)!, path) >= a.gas &&
-+        free(a, path) > 0n
++        spendable(native(a)!, path) > 0n &&
++        spendable(a, path) > 0n
 +    )
 +    const candidates = await Promise.all(
 +      donors.slice(0, deep ? 4 : 2).map(async donor => {
-+        const cap = free(donor, path) - (donor.id ? 0n : donor.gas)
++        const cap = spendable(donor, path)
 +        // Tiny swaps often miss the bridge minimum. Compare two real quotes
 +        // within the existing budget, retaining the smaller one as a fallback.
 +        const small = usd(gas, need) < 0.05
@@ -1969,7 +2008,12 @@ index 0000000..81c65cd
 +            small ? 1 : deep ? 4 : 2,
 +            floor
 +          )
-+          if (step && step.output >= need) steps.push(step)
++          if (
++            step &&
++            step.output >= need &&
++            spendable(native(donor)!, path) >= stepReserve(step)
++          )
++            steps.push(step)
 +          if (usd(donor, cap) <= floor) break
 +        }
 +        return steps
@@ -1992,23 +2036,30 @@ index 0000000..81c65cd
 +  if (!starts.length) return []
 +  const finish = (steps: Step[]): Plan => ({
 +    steps,
-+    cost: cost(steps) + usd(fee, sendGas),
++    cost: cost(steps) + usd(fee, sendGas - min(sendGas, fee.keep ?? 0n)),
 +  })
 +  if (free(target, starts[0]) >= 0n) return [finish(starts[0])]
 +  if (!target.price) return []
 +  async function extend(path: Step[], from: Asset) {
 +    const gas = native(from)!
 +    const next = [...path]
-+    const shortage =
-+      from.gas - (gas === target ? balance(gas, next) : free(gas, next))
-+    if (shortage > 0n) {
-+      if (!from.id) return
++    // Tokens need gas before their output can be credited. Never count
++    // the proceeds of a swap as funding for that same swap.
++    const fund = async (step: Step) => {
++      const available =
++        gas === target
++          ? balance(gas, next) - (gas.keep ?? 0n)
++          : spendable(gas, next)
++      const shortage = stepReserve(step) - available
++      if (shortage <= 0n) return true
++      if (!from.id) return false
 +      const [topup] = await gasSteps(gas, shortage, next)
-+      if (!topup) return
++      if (!topup) return false
 +      next.push(topup)
++      return true
 +    }
-+    const cap = free(from, next) - (from.id ? 0n : from.gas)
-+    const need = -free(target, next) + (gas === target ? from.gas : 0n)
++    const cap = spendable(from, next)
++    const need = -free(target, next)
 +    const direct = await sizeSwap(
 +      from,
 +      target,
@@ -2018,7 +2069,7 @@ index 0000000..81c65cd
 +      'swap',
 +      deep ? 4 : 2
 +    )
-+    if (direct) return [...next, direct]
++    if (direct && (await fund(direct))) return [...next, direct]
 +    if (!deep) return
 +    // Try a local conversion to native gas coin when the cross-chain pair is unavailable.
 +    if (
@@ -2041,11 +2092,11 @@ index 0000000..81c65cd
 +      fetchQuote,
 +      'via'
 +    )
-+    if (!first) return
++    if (!first || !(await fund(first))) return
 +    const second = await sizeSwap(
 +      gas,
 +      target,
-+      first.output - gas.gas,
++      first.output,
 +      need,
 +      fetchQuote,
 +      'swap'
@@ -2106,12 +2157,13 @@ index 0000000..81c65cd
 +  payload.toAddress === expected.address
 diff --git a/core/ui/vault/swap/magic/portfolio.ts b/core/ui/vault/swap/magic/portfolio.ts
 new file mode 100644
-index 0000000..b21cfe9
+index 0000000..250bb28
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/portfolio.ts
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,210 @@
 +import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
 +import { getEvmClient } from '@vultisig/core-chain/chains/evm/client'
++import { evmChainTxFeeFormat } from '@vultisig/core-chain/chains/evm/tx/fee'
 +import { solanaConfig } from '@vultisig/core-chain/chains/solana/solanaConfig'
 +import {
 +  AccountCoin,
@@ -2124,6 +2176,7 @@ index 0000000..b21cfe9
 +import { currentProductBrand } from '../../../product/brand'
 +import { buildSwapQuoteInput } from '../queries/buildSwapQuoteInput'
 +import { Asset, key, planPayment } from './plan'
++import { swapBudget } from './reserve'
 +
 +export const readBalance = (coin: AccountCoin) =>
 +  getCoinBalanceQueryAmount(extractAccountCoinKey(coin))
@@ -2183,6 +2236,10 @@ index 0000000..b21cfe9
 +        balance,
 +        price: Number.isFinite(price) && price > 0 ? price : 0,
 +        gas: 0n,
++        keep:
++          !coin.id && isChainOfKind(coin.chain, 'solana')
++            ? BigInt(solanaConfig.walletRentExemptLamports)
++            : 0n,
 +        excluded: excluded.includes(key(coin)),
 +      },
 +    ]
@@ -2207,12 +2264,12 @@ index 0000000..b21cfe9
 +      const gasPrice =
 +        estimates.get(a.chain) ?? deadline(getEvmClient(a.chain).getGasPrice())
 +      estimates.set(a.chain, gasPrice)
-+      return (await gasPrice) * (swap ? 550000n : a.id ? 120000n : 30000n)
++      const price = await gasPrice
++      if (swap && evmChainTxFeeFormat[a.chain] === 'legacy') a.gasPrice = price
++      return price * (swap ? 550000n : a.id ? 120000n : 30000n)
 +    }
 +    if (isChainOfKind(a.chain, 'solana')) {
-+      const rent = BigInt(solanaConfig.walletRentExemptLamports)
 +      return (
-+        (swap ? rent : 0n) +
 +        (swap || a.id ? BigInt(solanaConfig.ataRentLamports) : 0n) +
 +        (swap ? 1000000n : 150000n)
 +      )
@@ -2229,8 +2286,7 @@ index 0000000..b21cfe9
 +    if (estimate === undefined && !sendGas) throw new Error('gas')
 +    sendGas = (sendGas * 12n + 9n) / 10n
 +    if (sendGas < 0n) throw new Error('gas')
-+    if (isChainOfKind(dest.chain, 'solana'))
-+      sendGas += BigInt(solanaConfig.walletRentExemptLamports)
++    sendGas += fee.keep ?? 0n
 +  }
 +  const enough =
 +    dest.balance >= amount + (dest === fee ? sendGas : 0n) &&
@@ -2292,7 +2348,11 @@ index 0000000..b21cfe9
 +        c => c.quote.safetyFingerprint === result.best.safetyFingerprint
 +      )
 +      if (!best || best.quote.expiresAt <= Date.now()) return null
++      signal.throwIfAborted()
++      const fees = await swapBudget(from, input, best.quote, deadline)
++      if (best.quote.expiresAt <= Date.now()) return null
 +      return {
++        ...fees,
 +        output: best.outputAmount,
 +        provider: best.providerName,
 +        quote: best.quote,
@@ -2507,4 +2567,152 @@ index 0000000..f257a9c
 +    )
 +  }
 +  signal.throwIfAborted()
++}
+diff --git a/core/ui/vault/swap/magic/reserve.ts b/core/ui/vault/swap/magic/reserve.ts
+new file mode 100644
+index 0000000..4266671
+--- /dev/null
++++ b/core/ui/vault/swap/magic/reserve.ts
+@@ -0,0 +1,142 @@
++import { ASSOCIATED_TOKEN_PROGRAM_ID } from '@solana/spl-token'
++import {
++  ComputeBudgetProgram,
++  SystemProgram,
++  VersionedTransaction,
++} from '@solana/web3.js'
++import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
++import { getEvmClient } from '@vultisig/core-chain/chains/evm/client'
++import { evmChainTxFeeFormat } from '@vultisig/core-chain/chains/evm/tx/fee'
++import { getSolanaMessageFee } from '@vultisig/core-chain/chains/solana/computeBudget'
++import { solanaConfig } from '@vultisig/core-chain/chains/solana/solanaConfig'
++import { getSwapDestinationAddress } from '@vultisig/core-chain/swap/keysign/getSwapDestinationAddress'
++import type { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
++import {
++  evmRouterDepositGasLimit,
++  getEvmContractCallGasLimit,
++  getEvmTransferGasLimit,
++} from '@vultisig/core-chain/tx/fee/evm/evmGasLimit'
++import { getErc20ApprovePayload } from '@vultisig/core-mpc/keysign/erc20/getErc20ApprovePayload'
++import { Buffer } from 'buffer'
++import { isAddress, isHex } from 'viem'
++
++import type { Asset } from './plan'
++
++const max = (a: bigint, b: bigint) => (a > b ? a : b)
++
++// Only simple, fully accounted for SOL transfers can skip the account-creation
++// allowance. A program may create accounts internally, even without an ATA instruction.
++function solanaBudget(
++  from: Asset,
++  input: bigint,
++  data: string,
++  reported: bigint
++) {
++  const { message: m } = VersionedTransaction.deserialize(
++    Buffer.from(data, 'base64')
++  )
++  const fee = getSolanaMessageFee(m)
++  if (fee <= 0n) throw Error('fee')
++  let simple =
++    !from.id &&
++    m.header.numRequiredSignatures === 1 &&
++    m.staticAccountKeys[0].toBase58() === from.address &&
++    !m.addressTableLookups.length
++  let transferred = 0n
++  let accounts = 0
++  for (const ix of m.compiledInstructions) {
++    const program = m.staticAccountKeys[ix.programIdIndex]
++    if (program.equals(ComputeBudgetProgram.programId)) continue
++    if (program.equals(ASSOCIATED_TOKEN_PROGRAM_ID)) accounts++
++    const bytes = Buffer.from(ix.data)
++    if (
++      program.equals(SystemProgram.programId) &&
++      ix.accountKeyIndexes.length === 2 &&
++      ix.accountKeyIndexes[0] === 0 &&
++      bytes.length === 12 &&
++      bytes.readUInt32LE(0) === 2
++    )
++      transferred += bytes.readBigUInt64LE(4)
++    else simple = false
++  }
++  const reserve =
++    simple && transferred === input
++      ? fee
++      : max(fee, 1000000n) +
++        BigInt(Math.max(accounts, 1)) * BigInt(solanaConfig.ataRentLamports)
++  const nativeExtra = max(0n, transferred - (from.id ? 0n : input))
++  return {
++    reserve: max(reserve, reported) + nativeExtra,
++    networkFee: fee + nativeExtra,
++    nativeExtra,
++  }
++}
++
++export async function swapBudget(
++  from: Asset,
++  input: bigint,
++  quote: BoundSwapQuote,
++  timeout: <T>(promise: Promise<T>, ms: number) => Promise<T>
++) {
++  const { chain, id, address, gasPrice } = from
++  const tx = 'general' in quote.quote ? quote.quote.general.tx : undefined
++  if (isChainOfKind(chain, 'solana') && tx && 'solana' in tx)
++    return solanaBudget(from, input, tx.solana.data, tx.solana.networkFee)
++
++  // Legacy gas pricing (BSC). Match core-mpc's swap headroom and the
++  // fallback when an unfunded account cannot simulate the proposed call.
++  if (
++    !gasPrice ||
++    !isChainOfKind(chain, 'evm') ||
++    evmChainTxFeeFormat[chain] !== 'legacy'
++  )
++    return {}
++  const evm = tx && 'evm' in tx ? tx.evm : undefined
++  const value = BigInt(evm?.value || '0')
++  if (value < 0n) throw Error('value')
++  const nativeExtra = max(0n, value - (id ? 0n : input))
++  const price = tx ? (gasPrice * 11n + 9n) / 10n : gasPrice
++  let limit = evmRouterDepositGasLimit
++  if (tx) {
++    const hint = max(
++      evm?.gasLimit || getEvmContractCallGasLimit(chain),
++      getEvmTransferGasLimit({ chain, id })
++    )
++    let simulated = 0n
++    if (
++      !id &&
++      evm &&
++      isAddress(address) &&
++      isAddress(evm.to) &&
++      isHex(evm.data)
++    ) {
++      simulated = await timeout(
++        getEvmClient(chain).estimateGas({
++          account: address,
++          to: evm.to,
++          data: evm.data,
++          value,
++        }),
++        2000
++      ).catch(() => 0n)
++    }
++    limit = simulated ? max(hint, (simulated * 3n) / 2n) : (hint * 3n) / 2n
++  }
++  let count = 1n
++  if (id && !evm?.erc20TransferDeposit) {
++    const spender =
++      evm?.approvalAddress ??
++      getSwapDestinationAddress({ quote, fromCoin: from })
++    const approval = await timeout(
++      getErc20ApprovePayload({ chain, id, address, spender, amount: input }),
++      2000
++    ).catch(() => null)
++    count =
++      approval === null || approval?.resetAllowanceFirst
++        ? 3n
++        : approval
++          ? 2n
++          : 1n
++  }
++  return { reserve: limit * price * count + nativeExtra, nativeExtra }
 +}

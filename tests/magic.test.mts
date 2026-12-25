@@ -409,3 +409,80 @@ test('independent gas sources are quoted concurrently within quick budget', asyn
   assert.equal(peak, 2)
   assert.ok(calls <= 8 && plans.length)
 })
+
+test('a wallet floor survives two SOL swaps but is held and charged only once', async () => {
+  const [target, fee, sol] = [
+    coin('BSC', 0n, 'USDT'),
+    coin('BSC', 0n),
+    { ...coin('Solana', 10084n), keep: 10n, gas: 30n },
+  ]
+  const quote = async (a: Asset, b: Asset, n: bigint) => ({
+    ...(await rate(a, b, n)),
+    reserve: b === fee ? 11n : 2n,
+    networkFee: b === fee ? 3n : 2n,
+  })
+  for (const deep of [false, true]) {
+    sol.balance = 10084n
+    const [plan] = await search([target, fee, sol], quote, 10n, deep)
+    assert.deepEqual(
+      plan.steps.map(s => [s.input, s.reserve]),
+      [
+        [11n, 11n],
+        [10050n, 2n],
+      ]
+    )
+    assert.ok(Math.abs(plan.cost - 0.15) < 1e-10)
+    sol.balance--
+    assert.deepEqual(await search([target, fee, sol], quote, 10n, deep), [])
+  }
+  const native = { ...coin('Solana', 10040n), keep: 30n }
+  assert.equal((await search([native], rate, 40n))[0].cost, 0.1)
+})
+test('resize an over-budget native quote and only retain an exact affordable input', async () => {
+  const target = coin('BSC', 0n)
+  const sol = { ...coin('Solana', 10065n), gas: 300n, keep: 10n }
+  const calls: bigint[] = []
+  const quote = async (a: Asset, b: Asset, n: bigint) => {
+    calls.push(n)
+    return { ...(await rate(a, b, n + 10n)), reserve: 10n }
+  }
+  const [plan] = await search([target, sol], quote, 0n, false)
+  assert.ok(calls.includes(10045n))
+  assert.equal(plan.steps[0].input, 10045n)
+  assert.ok(plan.steps[0].output >= 10050n)
+  assert.ok(calls.length <= 8)
+})
+test('local token swaps must fund native gas up front and cover net native credit', async () => {
+  const target = coin('BSC', 30n)
+  const token = coin('BSC', 11000n, 'USDC')
+  const quote = async (a: Asset, b: Asset, n: bigint) => ({
+    ...(await rate(a, b, n)),
+    reserve: 25n,
+  })
+  const [plan] = await search([target, token], quote, 10n, false)
+  const [step] = plan.steps
+  assert.ok(step.output - 25n + target.balance >= 10060n)
+  target.balance = 24n
+  assert.deepEqual(await search([target, token], quote, 10n, false), [])
+})
+test('top up a SOL token source to the wallet floor plus its own quoted fee', async () => {
+  const target = coin('BSC', 0n)
+  const sol = { ...coin('Solana', 0n), keep: 50n, gas: 100n }
+  const usdc = coin('Solana', 11000n, 'USDC')
+  const donor = coin('Ethereum', 120n)
+  const quote = async (a: Asset, b: Asset, n: bigint) => {
+    if (a === donor && b !== sol) return null
+    return { ...(await rate(a, b, n)), reserve: a === usdc ? 7n : 10n }
+  }
+  const [plan] = await search([target, sol, usdc, donor], quote, 10n, false)
+  assert.deepEqual(
+    plan.steps.map(s => s.kind),
+    ['gas', 'swap']
+  )
+  assert.equal(plan.steps[0].output, 58n)
+  donor.balance = 67n
+  assert.deepEqual(
+    await search([target, sol, usdc, donor], quote, 10n, false),
+    []
+  )
+})

@@ -355,3 +355,30 @@ it('recovers from two BSC scan errors on the final USDT leg before reading the c
   expect(refetch).toHaveBeenCalledTimes(1)
   expect(cancel).not.toHaveBeenCalled()
 }, 9000)
+
+it('uses the displayed reserve as the automatic ceiling, including approval resets', async () => {
+  const selected = { ...trade, steps: [{ ...step, reserve: 15n }] }
+  const grant = authorize('test', entry.goal, selected, prefs)
+  const approve = {
+    spender: 'router',
+    amount: String(step.input),
+    resetAllowanceFirst: true,
+  }
+  const check = fee =>
+    checkBudget(
+      grant,
+      entry,
+      selected,
+      { ...payload, erc20ApprovePayload: approve },
+      fee
+    )
+  expect(await check(5n)).toBe(true)
+  expect(await check(6n)).toBe(false)
+  const changed = changes => ({
+    ...selected,
+    steps: [{ ...selected.steps[0], ...changes }],
+  })
+  expect(matchesRoute(grant, entry, changed({ reserve: 16n }))).toBe(false)
+  expect(eligible(changed({ nativeExtra: 10n }), prefs)).toBe(false)
+  expect(eligible(changed({ reserve: 391n }), prefs)).toBe(false)
+})

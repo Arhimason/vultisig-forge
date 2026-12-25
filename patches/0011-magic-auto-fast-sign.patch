@@ -743,16 +743,16 @@ index 3616c4d..b4c9df5 100644
      <KeysignMutationListenerProvider
 diff --git a/core/ui/vault/swap/magic/autoSign.ts b/core/ui/vault/swap/magic/autoSign.ts
 new file mode 100644
-index 0000000..633fe62
+index 0000000..10df620
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/autoSign.ts
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,218 @@
 +import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
 +import { getErc20Prices } from '@vultisig/core-chain/coin/price/evm/getErc20Prices'
 +import { getCoinPrices } from '@vultisig/core-chain/coin/price/getCoinPrices'
 +import type { KeysignPayload } from '@vultisig/core-mpc/types/vultisig/keysign/v1/keysign_message_pb'
 +
-+import { Asset, key, Step, usd } from './plan'
++import { Asset, key, Step, stepReserve, usd } from './plan'
 +import type { Goal, Pending } from './session'
 +
 +export type Preferences = { enabled: boolean; limit: number; remember: boolean }
@@ -801,7 +801,9 @@ index 0000000..633fe62
 +      const gas = gasFor(r, s)
 +      if (!gas) return Infinity
 +      const reserve =
-+        i === 0 && fee !== undefined ? fee * BigInt(transactions) : s.from.gas
++        i === 0 && fee !== undefined
++          ? fee * BigInt(transactions)
++          : stepReserve(s)
 +      return (
 +        sum +
 +        usd(gas, reserve) +
@@ -830,6 +832,7 @@ index 0000000..633fe62
 +    route.steps.every(
 +      s =>
 +        s.quote?.recipient === s.to.address &&
++        !s.nativeExtra &&
 +        s.input > 0n &&
 +        s.output > 0n &&
 +        usd(s.from, s.input) <= base + budget(base)
@@ -867,6 +870,8 @@ index 0000000..633fe62
 +        key(s.from) === key(expected.from) &&
 +        key(s.to) === key(expected.to) &&
 +        s.input <= expected.input &&
++        (expected.reserve === undefined ||
++          stepReserve(s) <= expected.reserve) &&
 +        s.quote?.recipient === s.to.address
 +      )
 +    })
@@ -907,6 +912,9 @@ index 0000000..633fe62
 +    )
 +      return false
 +  }
++  const count = approval ? (approval.resetAllowanceFirst ? 3 : 2) : 1
++  if (step?.reserve !== undefined && fee * BigInt(count) > step.reserve)
++    return false
 +  const assets = new Set(assetsFor(route))
 +  const ids = [...assets].flatMap(a =>
 +    a?.priceProviderId ? [a.priceProviderId] : []
@@ -951,7 +959,6 @@ index 0000000..633fe62
 +      (s.cost === null || s.estimatedFee ? Infinity : Math.max(0, s.cost)),
 +    0
 +  )
-+  const count = approval ? (approval.resetAllowanceFirst ? 3 : 2) : 1
 +  return (
 +    eligible(current, prefs) &&
 +    spent + costs(current, fee, count) <= budget(entry.baseUsd) &&
