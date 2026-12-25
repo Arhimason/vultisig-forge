@@ -668,7 +668,7 @@ try {
   await page.evaluate(() => {
     Object.defineProperty(navigator, 'clipboard', {
       value: {
-        writeText: async (text: string) => {
+        async writeText(text: string) {
           document.body.dataset.copied = text
         },
       },
