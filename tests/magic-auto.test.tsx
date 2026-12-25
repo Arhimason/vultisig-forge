@@ -161,6 +161,37 @@ it('requires manual review for an expensive gas leg, including after a price ref
   tokenPrices.mockResolvedValueOnce({ '0xab': 1.1 })
   expect(await checkBudget(grant, entry, normal, payload, 5n)).toBe(false)
 })
+it.each([
+  [30000n, 20100n], // $0.01 lost on $0.03
+  [300000n, 225100n], // exactly 25% lost on $0.30
+])(
+  'keeps the gas warning inclusive at %s units after USD conversion',
+  (input, output) => {
+    const from = {
+      ...fee,
+      chain: 'Solana',
+      decimals: 6,
+      priceProviderId: 'solana',
+    }
+    const to = { ...fee, decimals: 6 }
+    const gas = {
+      ...step,
+      kind: 'gas',
+      from,
+      to,
+      input,
+      output,
+      reserve: 100n,
+      networkFee: 100n,
+    }
+    const plan = { ...route, fee: to, assets: [from, to, token], steps: [gas] }
+    expect(eligible(plan, prefs)).toBe(false)
+    expect(defaultChecked(plan, prefs)).toBe(false)
+    expect(
+      eligible({ ...plan, steps: [{ ...gas, output: output + 1n }] }, prefs)
+    ).toBe(true)
+  }
+)
 it('binds the selected route and source amounts without counting turnover', async () => {
   const grant = authorize('test', entry.goal, trade, prefs)
   expect(eligible(trade, prefs)).toBe(true)

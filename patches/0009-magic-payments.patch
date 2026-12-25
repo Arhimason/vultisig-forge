@@ -1811,10 +1811,10 @@ index 0000000..3c46c88
 +  useTranslation().i18n.language?.startsWith('ru') ? ru : en
 diff --git a/core/ui/vault/swap/magic/plan.ts b/core/ui/vault/swap/magic/plan.ts
 new file mode 100644
-index 0000000..ffad6eb
+index 0000000..c612e2c
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/plan.ts
-@@ -0,0 +1,553 @@
+@@ -0,0 +1,556 @@
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +import type { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
 +
@@ -1886,7 +1886,10 @@ index 0000000..ffad6eb
 +export function expensiveGas(step: Step, assets: Asset[]) {
 +  if (step.kind !== 'gas') return false
 +  const loss = topUpCost(step, assets)
-+  return loss !== null && loss >= 0.01 && loss * 4 >= usd(step.from, step.input)
++  if (loss === null) return false
++  const input = usd(step.from, step.input)
++  // USD conversion and subtraction can round an exact threshold down.
++  return loss + 4 * Number.EPSILON * input >= Math.max(0.01, input / 4)
 +}
 +
 +const min = (a: bigint, b: bigint) => (a < b ? a : b)
