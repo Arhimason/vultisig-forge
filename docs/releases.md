@@ -45,7 +45,7 @@ sha256sum --check --ignore-missing SHA256SUMS
 
 ## Подготовка следующего выпуска
 
-Увеличьте REVISION в [version.py](../version.py). Для нового тега upstream счётчик начинается с 1. Пример тега Forge — `v1.0.81-forge.2`, числовой версии Chrome — `1.0.81.2`. Не переиспользуйте выпущенные теги.
+Увеличьте REVISION в [version.py](../version.py) и обновите обе ожидаемые версии в [тесте манифеста](../tests/test_forge.py). Для нового тега upstream счётчик начинается с 1. Пример тега Forge — `v1.0.81-forge.2`, числовой версии Chrome — `1.0.81.2`. Не переиспользуйте выпущенные теги.
 
 ```sh
 python3 -B -m unittest discover -s tests

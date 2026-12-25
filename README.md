@@ -39,7 +39,11 @@ You can also open **Magic** next to **Swap** in the wallet. This works for QR-on
 3. **Compare routes.** Review the estimated cost and any gas top-up. The default buffer is 0.5% of the shortfall. In the example above, Magic aims to acquire 60.30 USDT to cover the missing 60. Any excess stays in your wallet.
 4. **Start the route.** Keep Magic open while it tracks each step. Open **Route details** to see fees and transaction hashes.
 
-Magic uses the gas you already have. For a small shortfall it compares quotes for a small top-up and a larger reserve. If buying extra gas would leave too little for the invoice, it tries a smaller available quote. Review the selected gas swap alongside the other steps. Unused gas stays in your wallet.
+**Smart gas** uses your existing balances first. If a network needs gas, Magic compares live top-up quotes and checks whether the rest of the route still fits. A gas swap can fund either the source network or the final transfer. When this vault has at least three confirmed sends or swaps with fees on that network in the last 30 days, Magic uses their median fee and frequency to compare offers. History stays local. It cannot trigger a top-up on its own.
+
+Open **Gas reserves** to see what each network needs for swaps and the final transfer, plus the estimated balance left after the route. On Solana, Magic keeps one wallet minimum and estimates each swap from its instructions where available. Complex operations retain room for account creation. On BSC, estimates can include token approvals and allowance resets. Unused gas stays in your wallet.
+
+The cost shown for a gas top-up includes the estimated exchange loss and the source network fee. If that cost reaches both 25% of the swap input and $0.01, Magic warns you and requires manual review. Check another funding source or recalculate before committing.
 
 Magic handles one active route per vault. If you close it, reopen Magic to resume tracking transactions with a saved hash. If signing was interrupted, check the transaction history before starting over. Clearing a route leaves submitted transactions in place.
 
@@ -83,6 +87,10 @@ To compare two Magic attempts, clear the log, reload the payment page and try ag
 | `magic.invoice asset-unavailable` | Check that the network and token are enabled. Magic could not select a unique supported asset. |
 | `magic.invoice network-unclear` | The payment network could not be confirmed. |
 | `magic.search automatic` | A detected invoice started route comparison. Signing is a separate step. |
+| `quote amount-too-small` | The amount was below a provider minimum. Magic may still find another size. |
+| `quote providers-failed` | No provider returned a usable quote for this attempt. |
+| `quote unsupported-pair` or `trading-halted` | The pair was unsupported or trading was paused. |
+| `route no-route` | No complete route was found within the search limits. Check allowed sources and try Extended. |
 | `rive.webgl2 context-lost` then `rive.canvas ok` | The graphics context was lost and the fallback loaded. |
 
 The report shows the extension version and up to 60 recent events across vaults in this browser session. Each event includes the UTC time, network when known, step, result and elapsed time. Forge leaves out URLs, page text, QR contents, addresses, amounts, transaction hashes, passwords and raw service responses. The log stays in the extension until you clear it, reload the extension or restart the browser. Nothing is sent automatically.
