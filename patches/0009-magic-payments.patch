@@ -1794,10 +1794,10 @@ index 0000000..e43a6ea
 +  useTranslation().i18n.language?.startsWith('ru') ? ru : en
 diff --git a/core/ui/vault/swap/magic/plan.ts b/core/ui/vault/swap/magic/plan.ts
 new file mode 100644
-index 0000000..70e9fe9
+index 0000000..a624af8
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/plan.ts
-@@ -0,0 +1,496 @@
+@@ -0,0 +1,527 @@
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +import type { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
 +
@@ -1893,8 +1893,11 @@ index 0000000..70e9fe9
 +  need: bigint,
 +  quote: Quote,
 +  kind: Step['kind'],
-+  attempts = 4,
-+  floorUsd = 0
++  {
++    attempts = 4,
++    floorUsd = 0,
++    retryInput,
++  }: { attempts?: number; floorUsd?: number; retryInput?: bigint } = {}
 +) {
 +  // Quote against the possible spend first. Only the exact input of a
 +  // quote that also covers its own fee can be used in a route.
@@ -1909,7 +1912,12 @@ index 0000000..70e9fe9
 +      Number(unit(from))
 +  )
 +  if (!Number.isFinite(seed)) return
-+  let input = min(cap, BigInt(Math.max(1, seed)))
++  let input = min(cap, retryInput ?? BigInt(Math.max(1, seed)))
++  if (input <= 0n) return
++  // A tight retry still has to cover the full buffered need. Drop only
++  // the search tolerance and the extra five basis points used for probing.
++  const tolerance = retryInput ? 0n : need / 1000n
++  const adjustment = retryInput ? 10000n : 10005n
 +  let best: Step | undefined
 +  let bestCredit = 0n
 +  let resized = false
@@ -1951,10 +1959,10 @@ index 0000000..70e9fe9
 +      best = step
 +      bestCredit = credit
 +    }
-+    if (credit >= need ? credit * 1000n <= need * 1001n : input === cap) break
++    if (credit >= need ? credit <= need + tolerance : input === cap) break
 +    const next = min(
 +      cap,
-+      ceil(input * (need + debit) * 10005n, result.output * 10000n)
++      ceil(input * (need + debit) * adjustment, result.output * 10000n)
 +    )
 +    if (
 +      next === input ||
@@ -2110,16 +2118,10 @@ index 0000000..70e9fe9
 +          if (steps.length && floor !== larger && floor !== 1) continue
 +          if (steps.length && floor === 1 && margin < 1 && sources.length === 1)
 +            break
-+          const step = await sizeSwap(
-+            donor,
-+            gas,
-+            cap,
-+            need,
-+            gasQuote,
-+            'gas',
-+            floor ? 1 : deep ? 4 : 2,
-+            floor
-+          )
++          const step = await sizeSwap(donor, gas, cap, need, gasQuote, 'gas', {
++            attempts: floor ? 1 : deep ? 4 : 2,
++            floorUsd: floor,
++          })
 +          if (
 +            step &&
 +            step.output >= need &&
@@ -2196,15 +2198,9 @@ index 0000000..70e9fe9
 +    }
 +    const cap = spendable(from, next)
 +    const need = -free(target, next)
-+    const direct = await sizeSwap(
-+      from,
-+      target,
-+      cap,
-+      need,
-+      fetchQuote,
-+      'swap',
-+      deep ? 4 : 2
-+    )
++    const direct = await sizeSwap(from, target, cap, need, fetchQuote, 'swap', {
++      attempts: deep ? 4 : 2,
++    })
 +    if (direct && (await fund(direct))) return [...next, direct]
 +    if (!deep) return
 +    // Try a local conversion to native gas coin when the cross-chain pair is unavailable.
@@ -2273,6 +2269,41 @@ index 0000000..70e9fe9
 +      }
 +    })
 +  )
++  // If the gas purchase crowded out a payment from the same source, use
++  // the observed rate to price the invoice first. Keep one probe for gas.
++  // Both legs need affordable, exact quotes. Execution still starts with gas.
++  if (!plans.length && feeShortage > 0n && target !== fee) {
++    const need = -free(target, [])
++    const fuel = withReserve(feeShortage, bps)
++    for (const path of pending) {
++      const [gas, partial] = path
++      if (path.length !== 2 || gas.from !== partial.from) continue
++      const source = gas.from
++      const swap = await sizeSwap(
++        source,
++        target,
++        spendable(source, []),
++        need,
++        (a, b, n) => fetchQuote(a, b, n, 1),
++        'swap',
++        { retryInput: ceil(need * partial.input, partial.output), attempts: 3 }
++      )
++      if (!swap || swap.output < need) continue
++      const room = spendable(source, [swap])
++      const topup = await sizeSwap(source, fee, room, fuel, fetchQuote, 'gas', {
++        retryInput: min(gas.input, room - (source.id ? 0n : stepReserve(gas))),
++        attempts: 1,
++      })
++      if (
++        topup &&
++        topup.output >= fuel &&
++        spendable(native(source)!, [swap]) >= stepReserve(topup)
++      ) {
++        plans.push(finish([topup, swap]))
++        break
++      }
++    }
++  }
 +  signal.throwIfAborted()
 +  return plans.sort(
 +    (a, b) =>

@@ -6,6 +6,7 @@ import {
   matchesPayment,
   parseAmount,
   planPayment,
+  stepReserve,
   topUpCost,
   type Asset,
 } from './core/ui/vault/swap/magic/plan.ts'
@@ -602,4 +603,153 @@ test('a small top-up can lose over a quarter but less than one cent', () => {
   }
   assert.equal(expensiveGas(step, [from, to]), false)
   assert.equal(expensiveGas({ ...step, networkFee: 60n }, [from, to]), true)
+})
+
+test('size gas around a buffered invoice with a bridge minimum and fixed fees', async () => {
+  // Independent inverse of the two synthetic quotes, in millionths of a dollar.
+  const ceil = (n: bigint, d: bigint) => (n + d - 1n) / d
+  const buffered = (n: bigint) => ceil(n * 10050n, 10000n)
+  const price = (need: bigint, flat: bigint, bps: bigint) =>
+    flat + ceil(need * 10000n, 10000n - bps)
+  const target = { ...coin('BSC', 0n, 'USDT'), decimals: 6 }
+  const fee = { ...coin('BSC', 0n), decimals: 6 }
+  const keep = 54000n
+  const reserve = 300n
+  const amount = 7000001n
+  const payment = price(buffered(amount), 11000n, 15n)
+  const bridges = [
+    [0n, 0n, 150n],
+    [19000n, 1800n, 200n],
+    [52000n, 2800n, 50n],
+    [100000n, 21000n, 10n],
+    [250000n, 235000n, 2n],
+    [600000n, 55000n, 120n],
+    [1000000n, 30000n, 20n],
+  ]
+  const needs = [
+    3350n,
+    9900n,
+    11000n,
+    34700n,
+    48500n,
+    49900n,
+    51000n,
+    65000n,
+    130000n,
+    310000n,
+    990000n,
+    1100000n,
+  ]
+  const margins = [
+    -10n,
+    1000n,
+    12000n,
+    30000n,
+    63000n,
+    150000n,
+    350000n,
+    650000n,
+    1100000n,
+    5000000n,
+  ]
+  for (const [minimum, flat, bps] of bridges) {
+    for (const sendGas of needs) {
+      const fuel = price(buffered(sendGas), flat, bps)
+      const required =
+        (fuel > minimum ? fuel : minimum) + payment + 2n * reserve + keep
+      for (const margin of margins) {
+        const sol = {
+          ...coin('Solana', required + margin),
+          decimals: 6,
+          keep,
+          gas: 150000n,
+        }
+        for (const deep of [false, true]) {
+          const quotes = new Map<string, bigint>()
+          const sources: Asset[] = []
+          const plans = await planPayment({
+            assets: [target, fee, sol],
+            deep,
+            target,
+            amount,
+            sendGas,
+            bps: 50,
+            signal: new AbortController().signal,
+            quote: async (from, to, input) => {
+              sources.push(from)
+              const gas = to === fee
+              const id = [to.ticker, input].join('/')
+              const output = gas
+                ? ((input - flat) * (10000n - bps)) / 10000n
+                : ((input - 11000n) * 9985n) / 10000n
+              quotes.set(id, output)
+              if ((gas && input < minimum) || output <= 0n) return null
+              return { output, provider: 'fixture', reserve }
+            },
+          })
+          const context = [minimum, sendGas, margin, deep].join('/')
+          assert.equal(sources.length, quotes.size, context)
+          assert.ok(sources.every(a => a === sol), context)
+          assert.ok(quotes.size <= (deep ? 30 : 8), context)
+          assert.equal(plans.length > 0, margin >= 0n, context)
+          for (const { steps } of plans) {
+            assert.deepEqual(
+              steps.map(s => s.kind),
+              ['gas', 'swap']
+            )
+            assert.ok(steps[0].output >= buffered(sendGas))
+            assert.ok(steps[1].output >= buffered(amount))
+            let remaining = sol.balance
+            for (const step of steps) {
+              assert.equal(
+                quotes.get([step.to.ticker, step.input].join('/')),
+                step.output
+              )
+              remaining -= step.input + stepReserve(step)
+              assert.ok(remaining >= keep)
+            }
+          }
+        }
+      }
+    }
+  }
+})
+
+test('a resized token top-up still needs both source fees at the new rate', async () => {
+  const target = { ...coin('BSC', 0n, 'USDT'), decimals: 6 }
+  const fee = { ...coin('BSC', 0n), decimals: 6 }
+  const token = { ...coin('Solana', 7200000n, 'USDC'), decimals: 6 }
+  const sol = {
+    ...coin('Solana', 54600n),
+    keep: 54000n,
+    decimals: 6,
+    excluded: true,
+  }
+  for (const deep of [false, true]) {
+    const plan = () =>
+      planPayment({
+        assets: [target, fee, token, sol],
+        deep,
+        target,
+        amount: 7000001n,
+        sendGas: 3350n,
+        bps: 50,
+        signal: new AbortController().signal,
+        quote: async (from, to, input) => {
+          if (from !== token) return null
+          if (to === fee && input < 120000n) return null
+          const reserve = to === fee && input < 300000n ? 301n : 300n
+          return { output: input, reserve, provider: 'fixture' }
+        },
+      })
+    sol.balance = 54600n
+    assert.deepEqual(await plan(), [])
+    sol.balance++
+    const [found] = await plan()
+    assert.deepEqual(
+      found.steps.map(s => s.input),
+      [164998n, 7035002n]
+    )
+    assert.equal(found.gas.find(row => row.coin === sol)?.remaining, sol.keep)
+  }
 })
