@@ -3,7 +3,6 @@ package main
 
 import (
 	"archive/zip"
-	"bufio"
 	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -19,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -200,13 +198,11 @@ func install(root, old string, r release, archive []byte) error {
 	return nil
 }
 
-func run(check bool, reader *bufio.Reader) error {
+func run(check bool) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	root := filepath.Dir(exe)
-	dest := filepath.Join(root, "extension")
 	fmt.Println("Checking signed Vultisig Forge release...")
 	data, err := fetch(releases+"latest/download/release.json", 1<<20)
 	if err != nil {
@@ -221,8 +217,13 @@ func run(check bool, reader *bufio.Reader) error {
 		return err
 	}
 	fmt.Println("Verified release:", r.Tag)
+	return update(filepath.Dir(exe), r, check, fetch)
+}
+
+func update(root string, r release, check bool, download func(string, int64) ([]byte, error)) error {
+	dest := filepath.Join(root, "extension")
 	old := ""
-	if _, err = os.Lstat(dest); !os.IsNotExist(err) {
+	if _, err := os.Lstat(dest); !os.IsNotExist(err) {
 		old, err = installed(dest)
 		if err != nil {
 			return err
@@ -237,13 +238,8 @@ func run(check bool, reader *bufio.Reader) error {
 	if check {
 		return nil
 	}
-	fmt.Println("Finish all Magic routes and close Chrome. Install in", dest+"?")
-	fmt.Print("Type YES to continue: ")
-	line, err := reader.ReadString('\n')
-	if err != nil || strings.TrimSpace(line) != "YES" {
-		return errors.New("cancelled")
-	}
-	archive, err := fetch(releases+"download/"+r.Tag+"/"+r.Archive, 180<<20)
+	fmt.Println("Downloading", r.Archive)
+	archive, err := download(releases+"download/"+r.Tag+"/"+r.Archive, 180<<20)
 	if err != nil {
 		return err
 	}
@@ -258,16 +254,12 @@ func run(check bool, reader *bufio.Reader) error {
 func main() {
 	check := flag.Bool("check", false, "verify latest release metadata without installing")
 	flag.Parse()
-	reader := bufio.NewReader(os.Stdin)
-	err := run(*check, reader)
-	if err != nil {
+	if flag.NArg() != 0 {
+		flag.Usage()
+		os.Exit(2)
+	}
+	if err := run(*check); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-	}
-	if runtime.GOOS == "windows" && !*check {
-		fmt.Print("Press Enter to close.")
-		reader.ReadString('\n')
-	}
-	if err != nil {
 		os.Exit(1)
 	}
 }

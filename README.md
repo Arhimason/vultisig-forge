@@ -18,7 +18,9 @@ For a first look, use a separate Chrome profile and an empty test vault. Forge c
 
 Wallet checks GitHub for releases and caches the result for six hours. When a new version is available, a link opens the release notes. You decide when to install it.
 
-Download **Update Forge** for Windows x64, Linux x64 or macOS (Intel or Apple Silicon). Keep the verified utility next to the `extension` folder. Finish any active payments, close Chrome and run the utility. It checks the release signature and archive checksum, installs the update in place and keeps the previous version for rollback. It can also handle the first installation.
+Download **Update Forge** for Windows x64, Linux x64 or macOS (Intel or Apple Silicon). Keep the verified utility next to the `extension` folder. Finish active payments and close Chrome before running it. On launch it checks the signed release and automatically downloads and installs a newer version without prompting. It verifies the ZIP checksum and keeps the old folder as `previous-<tag>` for rollback. If the installed version is current or newer, it exits without downloading the ZIP.
+
+If `extension` is missing, the utility installs Forge there. For a first installation, load that folder in Chrome as described above. Run with `--check` to check the signed release without installing anything. The utility updates the extension only. Replace older copies of the utility manually to get the prompt-free behavior.
 
 ## Pay with Magic
 

@@ -70,6 +70,48 @@ func TestInstall(t *testing.T) {
 	}
 }
 
+func TestAutomaticUpdate(t *testing.T) {
+	first, one := fixture(t, 1)
+	next, two := fixture(t, 10)
+	root := t.TempDir()
+	dest := filepath.Join(root, "extension")
+	noDownload := func(url string, _ int64) ([]byte, error) {
+		t.Fatalf("unexpected download: %s", url)
+		return nil, nil
+	}
+	apply := func(r release, data []byte) {
+		t.Helper()
+		err := update(root, r, false, func(url string, _ int64) ([]byte, error) {
+			if url != releases+"download/"+r.Tag+"/"+r.Archive {
+				t.Fatalf("unexpected URL: %s", url)
+			}
+			return data, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := installed(dest); err != nil || got != r.Tag {
+			t.Fatal(got, err)
+		}
+	}
+	if err := update(root, first, true, noDownload); err != nil {
+		t.Fatal(err)
+	}
+	apply(first, one)
+	if err := update(root, next, true, noDownload); err != nil {
+		t.Fatal(err)
+	}
+	apply(next, two)
+	for _, r := range []release{next, first} {
+		if err := update(root, r, false, noDownload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := installed(filepath.Join(root, "previous-"+first.Tag)); err != nil || got != first.Tag {
+		t.Fatal(got, err)
+	}
+}
+
 func TestPaths(t *testing.T) {
 	for _, name := range []string{"../escape", "/file", "C:\\file", "a/../../x", "dir\\file"} {
 		var buf bytes.Buffer
