@@ -107,6 +107,7 @@ try {
   const fromPubkey = new PublicKey(sol)
   const toPubkey = new PublicKey(new Uint8Array(32).fill(2))
   let scenario: 'normal' | 'costly' | 'unavailable' | 'tight' = 'normal'
+  let depleted = false
   let requests = 0
   let sent = false
   await page.route(/^https?:/, async route => {
@@ -183,7 +184,7 @@ try {
         const answers: Record<string, unknown> = {
           getBalance: {
             context: { slot: 1 },
-            value: scenario === 'tight' ? 121666667 : 128333333,
+            value: depleted ? 0 : scenario === 'tight' ? 121666667 : 128333333,
           },
           getTokenAccountsByOwner: { context: { slot: 1 }, value: [] },
           eth_getBalance: '0x0',
@@ -309,37 +310,52 @@ try {
   )
   assert.equal(await magic.getByRole('alert').count(), 0)
   assert.ok(await magic.evaluate(el => el.scrollWidth <= el.clientWidth))
+
+  // A source spent elsewhere must stop the route before the gas purchase.
+  const scope = 'forge.magic.' + vaultId
+  const expectStop = async (reason: 'balance-changed' | 'quote-stale') => {
+    await tab.bringToFront()
+    await start.evaluate(button => button.click())
+    await magic.getByText('Details changed. Recalculate the route.').waitFor()
+    await page.waitForFunction(
+      async code =>
+        (
+          await chrome.storage.session.get('forgeDiagnostics')
+        ).forgeDiagnostics.some(
+          (e: { stage: string; result: string }) =>
+            e.stage === 'magic.prepare' && e.result === code
+        ),
+      reason
+    )
+    assert.deepEqual(
+      await worker.evaluate(key => chrome.storage.session.get(key), scope),
+      {}
+    )
+    assert.equal(await start.count(), 0)
+    assert.equal(sent, false)
+  }
+  depleted = true
+  await expectStop('balance-changed')
+  depleted = false
+  await magic.getByText('Compare routes', { exact: true }).click()
+  await start.waitFor()
+  assert.equal(await auto.isChecked(), false)
+
   // Let the quote expire while the invoice itself remains unchanged.
   // Starting a stale route must leave no pending step or signing prompt.
   await page.clock.setFixedTime(new Date(Date.now() + 6 * 60000))
-  await tab.bringToFront()
-  await start.evaluate(button => button.click())
-  await magic.getByText('Details changed. Recalculate the route.').waitFor()
-  await page.waitForFunction(async () =>
-    (
-      await chrome.storage.session.get('forgeDiagnostics')
-    ).forgeDiagnostics.some(
-      (e: { stage: string; result: string }) =>
-        e.stage === 'magic.prepare' && e.result === 'quote-stale'
-    )
-  )
-  const scope = 'forge.magic.' + vaultId
-  assert.deepEqual(
-    await worker.evaluate(key => chrome.storage.session.get(key), scope),
-    {}
-  )
-  assert.equal(await start.count(), 0)
+  await expectStop('quote-stale')
   assert.deepEqual(await outcomes('magic.search'), [
     'automatic',
     'manual',
     'manual',
     'manual',
     'manual',
+    'manual',
   ])
-  assert.equal(sent, false)
   assert.deepEqual(errors, [])
   console.log(
-    'Magic gas, fee warning, tight invoice, Extended retry and quote expiry OK'
+    'Magic gas, fee warning, tight invoice, Extended retry, balance change and quote expiry OK'
   )
 } finally {
   await context.close()

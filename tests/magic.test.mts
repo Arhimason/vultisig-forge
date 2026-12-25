@@ -947,3 +947,97 @@ test('a large bridge fallback can shrink only with a fresh affordable quote', as
     }
   }
 })
+
+test('mixed portfolios cover each debit before credit and reconcile the displayed reserves', async () => {
+  // Fixed seed and integer units keep failures reproducible. The ledger below
+  // applies steps in order, independently of the planner's balance calculation.
+  let seed = 1212101
+  const pick = (limit: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return Math.floor((seed / 2 ** 32) * limit)
+  }
+  const chains = ['BSC', 'Solana', 'Ethereum', 'Base', 'Avalanche'] as const
+  const seen = new Set<Step['kind']>()
+  for (let i = 0; i < 1024; i++) {
+    const context = 'case ' + i
+    const assets: Asset[] = []
+    for (const chain of chains.slice(0, 2 + pick(4))) {
+      for (const id of [undefined, 'USDC', 'XYZ'].slice(0, 1 + pick(3))) {
+        const balance = BigInt(pick(4) ? pick(17500) : pick(30))
+        assets.push({
+          ...coin(chain, balance, id),
+          decimals: 3,
+          keep: !id && chain === 'Solana' ? 60n : 0n,
+          gas: BigInt(1 + pick(100)),
+          gasPrice: chain === 'BSC' ? 1n : undefined,
+          excluded: pick(11) === 0,
+        })
+      }
+    }
+    const target = assets[pick(assets.length)]
+    const native = (a: Asset) => assets.find(b => !b.id && b.chain === a.chain)!
+    const fee = native(target)
+    const amount = BigInt(1 + pick(21100))
+    const sendGas = pick(10) ? (fee.keep ?? 0n) + BigInt(1 + pick(111)) : 0n
+    const deep = !!pick(2)
+    const bps = [20, 50, 100][pick(3)]
+    const id = (a: Asset, b: Asset, n: bigint) =>
+      [assets.indexOf(a), assets.indexOf(b), n].join('/')
+    const quotes = new Map<string, { output: bigint; reserve: bigint } | null>()
+    let calls = 0
+    const plans = await planPayment({
+      assets,
+      target,
+      amount,
+      sendGas,
+      bps,
+      deep,
+      signal: new AbortController().signal,
+      quote: async (from, to, input) => {
+        const output = input - BigInt(pick(30))
+        const reserve = BigInt(1 + pick(220))
+        const result = pick(10) && output > 0n ? { output, reserve } : null
+        calls++
+        quotes.set(id(from, to, input), result)
+        return result && { ...result, provider: 'fixture' }
+      },
+    })
+    assert.equal(quotes.size, calls, context)
+    assert.ok(calls <= (deep ? 30 : 8), context)
+    for (const { steps, gas } of plans) {
+      const balances = new Map(assets.map(a => [a, a.balance]))
+      const add = (a: Asset, n: bigint) => balances.set(a, balances.get(a)! + n)
+      for (const step of steps) {
+        const { from, to, input, output, kind } = step
+        const fuel = native(from)
+        seen.add(kind)
+        assert.ok(!from.excluded && input > 0n && output > 0n, context)
+        assert.deepEqual(
+          quotes.get(id(from, to, input)),
+          { output, reserve: step.reserve },
+          context
+        )
+        add(from, -input)
+        add(fuel, -stepReserve(step))
+        assert.ok(balances.get(from)! >= 0n, context)
+        assert.ok(balances.get(fuel)! >= (fuel.keep ?? 0n), context)
+        add(to, output)
+      }
+      const need = amount + (target === fee ? sendGas : 0n) - target.balance
+      const extra = need > 0n ? (need * BigInt(bps) + 9999n) / 10000n : 0n
+      assert.ok(balances.get(fee)! >= sendGas, context)
+      assert.ok(
+        balances.get(target)! >=
+          amount + extra + (target === fee ? sendGas : 0n),
+        context
+      )
+      if (sendGas) {
+        add(target, -amount)
+        add(fee, (fee.keep ?? 0n) - sendGas)
+      }
+      for (const row of gas)
+        assert.equal(row.remaining, balances.get(row.coin), context)
+    }
+  }
+  assert.deepEqual(seen, new Set(['gas', 'via', 'swap']))
+})
