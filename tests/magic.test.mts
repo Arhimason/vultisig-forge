@@ -894,3 +894,51 @@ test('a single gas quote can cover a local token swap and the final send', async
     assert.ok(single.steps[0].output >= 149745n)
   }
 })
+
+test('a large bridge fallback can shrink only with a fresh affordable quote', async () => {
+  for (const held of [0n, 7000001n]) {
+    const target = { ...coin('BSC', held, 'USDT'), decimals: 6 }
+    const fee = { ...coin('BSC', 0n), decimals: 6 }
+    const sol = { ...coin('Solana', 13000000n), decimals: 6, keep: 54000n }
+    for (const retry of ['ok', 'rejected', 'short', 'higher-fee', 'expired']) {
+      const calls: bigint[] = []
+      const [plan] = await planPayment({
+        assets: [target, fee, sol],
+        target,
+        amount: 7000001n,
+        sendGas: 990000n,
+        bps: 50,
+        signal: new AbortController().signal,
+        quote: async (from, to, input) => {
+          const gas = to === fee
+          if (gas) calls.push(input)
+          const smaller = gas && calls.length === 3
+          if ((gas && input < 1000000n) || (smaller && retry === 'rejected'))
+            return null
+          return {
+            output:
+              smaller && retry === 'short'
+                ? 994949n
+                : gas
+                  ? input - 30000n - input / 500n
+                  : input,
+            reserve: smaller && retry === 'higher-fee' ? 301n : 300n,
+            provider: 'bridge',
+            quote: {
+              requestedAmount: input,
+              expiresAt:
+                smaller && retry === 'expired' ? 0 : Date.now() + 60000,
+            } as Step['quote'],
+          }
+        },
+      })
+      assert.deepEqual(calls.slice(0, 2), [994950n, 3979800n])
+      assert.equal(calls.length, 3)
+      assert.ok(calls[2] >= 1000000n && calls[2] < 1050000n)
+      assert.equal(plan.steps[0].input, retry === 'ok' ? calls[2] : calls[1])
+      assert.ok(plan.steps[0].output >= 994950n)
+      assert.equal(plan.steps.length, held ? 1 : 2)
+      assert.ok(hasCurrentQuotes(plan.steps))
+    }
+  }
+})

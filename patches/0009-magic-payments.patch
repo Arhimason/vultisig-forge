@@ -1811,10 +1811,10 @@ index 0000000..3c46c88
 +  useTranslation().i18n.language?.startsWith('ru') ? ru : en
 diff --git a/core/ui/vault/swap/magic/plan.ts b/core/ui/vault/swap/magic/plan.ts
 new file mode 100644
-index 0000000..f2ea43d
+index 0000000..e598b0b
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/plan.ts
-@@ -0,0 +1,605 @@
+@@ -0,0 +1,635 @@
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +import type { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
 +
@@ -1913,6 +1913,12 @@ index 0000000..f2ea43d
 +  return (amount / base).toString() + (digits ? '.' + digits : '')
 +}
 +
++// Do not scale an anomalously poor quote into an account-sized debit.
++const usable = (s: Step) =>
++  stepReserve(s) > 0n &&
++  usd(s.from, s.input) <=
++    usd(s.to, s.output) * 1.25 + (s.kind === 'gas' ? 1 : 0)
++
 +// Prices seed the search only. Every proposed amount must have a real quote.
 +async function sizeSwap(
 +  from: Asset,
@@ -1960,15 +1966,9 @@ index 0000000..f2ea43d
 +      input = larger
 +      continue
 +    }
-+    // Do not scale an anomalously poor quote into an account-sized debit.
-+    if (
-+      usd(from, input) >
-+      usd(to, result.output) * 1.25 + (kind === 'gas' ? 1 : 0)
-+    )
-+      break
 +    const step = { from, to, input, kind, ...result }
++    if (!usable(step)) break
 +    const fee = stepReserve(step)
-+    if (fee <= 0n) break
 +    if (!from.id && input + fee > available) {
 +      cap = available - fee
 +      if (cap <= 0n) break
@@ -2204,9 +2204,37 @@ index 0000000..f2ea43d
 +      cost: cost(steps) + usd(fee, transfer),
 +    }
 +  }
++  // A failed bridge minimum can jump straight to four times the need.
++  // Try one smaller bound quote after funding the entire route. Subtract
++  // only the excess output, retaining the observed loss and a $1 minimum.
++  const trimGas = async (plan: Plan) => {
++    const [gas, ...rest] = plan.steps
++    if (gas?.kind !== 'gas' || gas.to !== fee || rest.some(s => s.to === fee))
++      return plan
++    const need = withReserve(gas.output - free(fee, plan.steps), bps)
++    if (need <= 0n || gas.output < 2n * need) return plan
++    const { from } = gas
++    const value = usd(from, gas.input) - usd(fee, gas.output - need)
++    const n = Math.ceil((Math.max(1, value) / from.price) * Number(unit(from)))
++    if (!Number.isFinite(n) || n <= 0 || BigInt(n) >= gas.input) return plan
++    const input = BigInt(n)
++    const result = await fetchQuote(from, fee, input)
++    signal.throwIfAborted()
++    if (!result || result.output < need) return plan
++    const smaller: Step = { from, to: fee, input, kind: 'gas', ...result }
++    if (
++      !usable(smaller) ||
++      stepReserve(smaller) > stepReserve(gas) ||
++      cost([smaller]) > cost([gas]) ||
++      (expensiveGas(smaller, assets) && !expensiveGas(gas, assets)) ||
++      (gas.quote && !hasCurrentQuotes([smaller]))
++    )
++      return plan
++    return finish([smaller, ...rest])
++  }
 +  if (free(target, starts[0]) >= 0n) {
 +    const active = starts.find(path => hasCurrentQuotes(path))
-+    return [finish(active ?? starts[0])]
++    return [await trimGas(finish(active ?? starts[0]))]
 +  }
 +  if (!target.price) return []
 +  const sharedGas: { first: Step; second?: Step; swap: Step }[] = []
@@ -2400,12 +2428,14 @@ index 0000000..f2ea43d
 +    break
 +  }
 +  signal.throwIfAborted()
-+  return plans.sort(
++  plans.sort(
 +    (a, b) =>
 +      Number(b.priced) - Number(a.priced) ||
 +      a.cost - b.cost ||
 +      a.steps.length - b.steps.length
 +  )
++  if (plans.length) plans[0] = await trimGas(plans[0])
++  return plans
 +}
 +
 +type Payment = { asset: string; amount: string; address: string }
