@@ -113,6 +113,77 @@ test('unlock source tokens from another funded network', async () => {
   assert.equal(plan.steps[0].kind, 'gas')
   assert.equal(plan.steps[0].to.chain, 'Solana')
 })
+test('smart gas keeps the entire invoice and both SOL reserves funded', async () => {
+  for (const deep of [false, true]) {
+    const target = { ...coin('BSC', 0n, 'USDT'), decimals: 6 }
+    const fee = { ...coin('BSC', 0n), decimals: 6 }
+    const sol = { ...coin('Solana', 7700000n), decimals: 6, gas: 240000n }
+    const calls: bigint[] = []
+    const plan = () =>
+      planPayment({
+        assets: [target, fee, sol],
+        deep,
+        target,
+        amount: 7000001n,
+        sendGas: 3350n,
+        bps: 50,
+        signal: new AbortController().signal,
+        quote: async (a, b, n) => {
+          calls.push(n)
+          // A larger top-up has lower absolute losses but may crowd out the invoice.
+          return rate(
+            a,
+            b,
+            n - (b === target ? 20000n : n === 1000000n ? 500n : 1500n)
+          )
+        },
+      })
+    const [tight] = await plan()
+    assert.deepEqual(
+      tight.steps.map(s => s.kind),
+      ['gas', 'swap']
+    )
+    assert.equal(tight.steps[0].input, 50000n)
+    assert.ok(tight.steps[1].output >= 7035002n)
+    assert.ok(
+      tight.steps.reduce((n, s) => n + s.input + s.from.gas, 0n) <= sol.balance
+    )
+    assert.ok(calls.length <= (deep ? 30 : 8))
+    sol.balance = 10000000n
+    assert.equal((await plan())[0].steps[0].input, 1000000n)
+    fee.balance = 3350n
+    assert.deepEqual(
+      (await plan())[0].steps.map(s => s.kind),
+      ['swap']
+    )
+  }
+})
+test('smart gas compares net losses and requires a sufficient live quote', async () => {
+  const assets = [
+    coin('BSC', 10000n, 'USDT'),
+    coin('BSC', 0n),
+    coin('Solana', 200n),
+  ]
+  const [cheap] = await search(
+    assets,
+    async (a, b, n) => rate(a, b, n === 5n ? 4n : 95n),
+    1n,
+    false
+  )
+  assert.equal(cheap.steps[0].input, 5n)
+  const [fallback] = await search(
+    assets,
+    async (a, b, n) => (n < 100n ? null : rate(a, b, n)),
+    1n,
+    false
+  )
+  assert.equal(fallback.steps[0].input, 100n)
+  assert.deepEqual(
+    await search(assets, async (a, b) => rate(a, b, 1n), 1n, false),
+    []
+  )
+  assert.deepEqual(await search(assets, async () => null, 1n, false), [])
+})
 test('combine partial balances, no double spending', async () => {
   const sources = [
     coin('BSC', 0n),

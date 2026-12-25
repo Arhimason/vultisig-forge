@@ -39,6 +39,8 @@ You can also open **Magic** next to **Swap** in the wallet. This works for QR-on
 3. **Compare routes.** Review the estimated cost and any gas top-up. The default buffer is 0.5% of the shortfall. In the example above, Magic aims to acquire 60.30 USDT to cover the missing 60. Any excess stays in your wallet.
 4. **Start the route.** Keep Magic open while it tracks each step. Open **Route details** to see fees and transaction hashes.
 
+Magic uses the gas you already have. For a small shortfall it compares quotes for a small top-up and a larger reserve. If buying extra gas would leave too little for the invoice, it tries a smaller available quote. Review the selected gas swap alongside the other steps. Unused gas stays in your wallet.
+
 Magic handles one active route per vault. If you close it, reopen Magic to resume tracking transactions with a saved hash. If signing was interrupted, check the transaction history before starting over. Clearing a route leaves submitted transactions in place.
 
 ### Auto Fast Sign

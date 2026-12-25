@@ -1741,10 +1741,10 @@ index 0000000..ebf4a71
 +  useTranslation().i18n.language?.startsWith('ru') ? ru : en
 diff --git a/core/ui/vault/swap/magic/plan.ts b/core/ui/vault/swap/magic/plan.ts
 new file mode 100644
-index 0000000..a92150b
+index 0000000..81c65cd
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/plan.ts
-@@ -0,0 +1,336 @@
+@@ -0,0 +1,359 @@
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +import type { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
 +
@@ -1806,10 +1806,13 @@ index 0000000..a92150b
 +  need: bigint,
 +  quote: Quote,
 +  kind: Step['kind'],
-+  attempts = 4
++  attempts = 4,
++  floorUsd = 0
 +) {
 +  if (cap <= 0n || need <= 0n || !(from.price > 0 && to.price > 0)) return
-+  const seed = Math.ceil((usd(to, need) / from.price) * Number(unit(from)))
++  const seed = Math.ceil(
++    (Math.max(floorUsd, usd(to, need)) / from.price) * Number(unit(from))
++  )
 +  if (!Number.isFinite(seed)) return
 +  let input = min(cap, BigInt(Math.max(1, seed)))
 +  let best: Step | undefined
@@ -1938,7 +1941,7 @@ index 0000000..a92150b
 +        usd(s.to, s.output),
 +      0
 +    )
-+  const gasStep = async (gas: Asset, need: bigint, path: Step[]) => {
++  const gasSteps = async (gas: Asset, need: bigint, path: Step[]) => {
 +    // Only already funded donors. Never borrow from the planned payment.
 +    need = withReserve(need, bps)
 +    const donors = sources.filter(
@@ -1950,31 +1953,48 @@ index 0000000..a92150b
 +    const candidates = await Promise.all(
 +      donors.slice(0, deep ? 4 : 2).map(async donor => {
 +        const cap = free(donor, path) - (donor.id ? 0n : donor.gas)
-+        const step = await sizeSwap(
-+          donor,
-+          gas,
-+          cap,
-+          need,
-+          fetchQuote,
-+          'gas',
-+          deep ? 4 : 2
-+        )
-+        return step && step.output >= need ? step : undefined
++        // Tiny swaps often miss the bridge minimum. Compare two real quotes
++        // within the existing budget, retaining the smaller one as a fallback.
++        const small = usd(gas, need) < 0.05
++        const steps: Step[] = []
++        for (const floor of small ? [0.05, 0.1, 1] : [0]) {
++          if (floor === 0.1 && steps.length) continue
++          const step = await sizeSwap(
++            donor,
++            gas,
++            cap,
++            need,
++            fetchQuote,
++            'gas',
++            small ? 1 : deep ? 4 : 2,
++            floor
++          )
++          if (step && step.output >= need) steps.push(step)
++          if (usd(donor, cap) <= floor) break
++        }
++        return steps
 +      })
 +    )
-+    return candidates.find(Boolean)
++    return candidates
++      .flat()
++      .sort(
++        (a, b) =>
++          Math.max(0, cost([a])) - Math.max(0, cost([b])) ||
++          usd(a.from, a.input) - usd(b.from, b.input)
++      )
 +  }
-+  const initial: Step[] = []
-+  if (target !== fee && free(fee, initial) < 0n) {
-+    const topup = await gasStep(fee, -free(fee, initial), initial)
-+    if (!topup) return []
-+    initial.push(topup)
-+  }
++  const feeShortage = -free(fee, [])
++  const starts =
++    target !== fee && feeShortage > 0n
++      ? (await gasSteps(fee, feeShortage, [])).map(step => [step])
++      : [[]]
++  signal.throwIfAborted()
++  if (!starts.length) return []
 +  const finish = (steps: Step[]): Plan => ({
 +    steps,
 +    cost: cost(steps) + usd(fee, sendGas),
 +  })
-+  if (free(target, initial) >= 0n) return [finish(initial)]
++  if (free(target, starts[0]) >= 0n) return [finish(starts[0])]
 +  if (!target.price) return []
 +  async function extend(path: Step[], from: Asset) {
 +    const gas = native(from)!
@@ -1983,7 +2003,7 @@ index 0000000..a92150b
 +      from.gas - (gas === target ? balance(gas, next) : free(gas, next))
 +    if (shortage > 0n) {
 +      if (!from.id) return
-+      const topup = await gasStep(gas, shortage, next)
++      const [topup] = await gasSteps(gas, shortage, next)
 +      if (!topup) return
 +      next.push(topup)
 +    }
@@ -2036,15 +2056,18 @@ index 0000000..a92150b
 +  const pending: Step[][] = []
 +  // Bound fan-out. Evaluate single sources first, then combine partial fills.
 +  const limit = Math.min(deep ? 9 : 2, sources.length)
-+  for (let i = 0; i < limit; i += 6) {
-+    const paths = await Promise.all(
-+      sources.slice(i, Math.min(limit, i + 6)).map(a => extend(initial, a))
-+    )
-+    for (const path of paths) {
-+      if (!path) continue
-+      if (free(target, path) >= 0n) plans.push(finish(path))
-+      else pending.push(path)
++  for (const initial of starts) {
++    for (let i = 0; i < limit; i += 6) {
++      const paths = await Promise.all(
++        sources.slice(i, Math.min(limit, i + 6)).map(a => extend(initial, a))
++      )
++      for (const path of paths) {
++        if (!path) continue
++        if (free(target, path) >= 0n) plans.push(finish(path))
++        else pending.push(path)
++      }
 +    }
++    if (plans.length) break
 +  }
 +  pending.sort((a, b) => Number(free(target, b) - free(target, a)))
 +  await Promise.all(
