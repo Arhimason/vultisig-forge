@@ -326,10 +326,11 @@ index 1d3ffd6..edd6555 100644
        />
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
 new file mode 100644
-index 0000000..e9c5df7
+index 0000000..6cc3a74
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/Magic.tsx
-@@ -0,0 +1,968 @@
+@@ -0,0 +1,971 @@
++import { useTransactionRecordsQuery } from '@core/ui/storage/transactionHistory'
 +import { Button } from '@lib/ui/buttons/Button'
 +import { borderRadius } from '@lib/ui/css/borderRadius'
 +import { SendIcon } from '@lib/ui/icons/SendIcon'
@@ -398,6 +399,7 @@ index 0000000..e9c5df7
 +  const publicKey = useCurrentVaultNullablePublicKey(
 +    target?.chain ?? coins[0]?.chain ?? Chain.Ethereum
 +  )
++  const { data: records } = useTransactionRecordsQuery()
 +  const [result, setResult] = useState<Result>()
 +  const [selected, select] = useState(0)
 +  const status = useRef<HTMLDivElement>(null)
@@ -494,6 +496,7 @@ index 0000000..e9c5df7
 +        target,
 +        amount,
 +        prices: prices.data ?? {},
++        records,
 +        signal: task.signal,
 +        progress: setCount,
 +        estimateSend: () =>
@@ -1741,10 +1744,10 @@ index 0000000..ebf4a71
 +  useTranslation().i18n.language?.startsWith('ru') ? ru : en
 diff --git a/core/ui/vault/swap/magic/plan.ts b/core/ui/vault/swap/magic/plan.ts
 new file mode 100644
-index 0000000..f72a494
+index 0000000..5cc8b84
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/plan.ts
-@@ -0,0 +1,410 @@
+@@ -0,0 +1,449 @@
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +import type { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
 +
@@ -1754,6 +1757,7 @@ index 0000000..f72a494
 +  // Fallback per operation, wallet floor held once, and live legacy gas price.
 +  gas: bigint
 +  keep?: bigint
++  spare?: bigint
 +  gasPrice?: bigint
 +  excluded?: boolean
 +}
@@ -1918,12 +1922,12 @@ index 0000000..f72a494
 +  const fee = native(target)
 +  if (!fee || amount <= 0n || sendGas < 0n) return []
 +  const cache = new Map<string, ReturnType<Quote>>()
-+  const fetchQuote: Quote = async (a, b, n) => {
++  const fetchQuote = async (a: Asset, b: Asset, n: bigint, hold = 0) => {
 +    signal.throwIfAborted()
 +    const id = JSON.stringify([key(a), key(b), String(n)])
 +    const prev = cache.get(id)
 +    if (prev) return prev
-+    if (cache.size >= (deep ? 30 : 8)) return null
++    if (cache.size >= (deep ? 30 : 8) - hold) return null
 +    const value = quote(a, b, n).catch(() => null)
 +    cache.set(id, value)
 +    return value
@@ -1989,23 +1993,62 @@ index 0000000..f72a494
 +        spendable(native(a)!, path) > 0n &&
 +        spendable(a, path) > 0n
 +    )
++    // A gas-only result cannot pay a token invoice. Keep room for at
++    // least one source to quote and refine its payment after the top-up.
++    const hold =
++      gas === fee && !path.length && free(target, path) < 0n
++        ? deep
++          ? 4
++          : 2
++        : 0
++    const gasQuote: Quote = (a, b, n) => fetchQuote(a, b, n, hold)
++    const minimum = usd(gas, need)
++    const forecast = minimum + Math.min(0.25, usd(gas, gas.spare ?? 0n))
++    const score = (step: Step) => {
++      const loss = Math.max(0, cost([step]))
++      const repeats = forecast / usd(gas, step.output)
++      return loss * Math.max(1, Math.min(3, repeats))
++    }
 +    const candidates = await Promise.all(
 +      donors.slice(0, deep ? 4 : 2).map(async donor => {
 +        const cap = spendable(donor, path)
-+        // Tiny swaps often miss the bridge minimum. Compare two real quotes
-+        // within the existing budget, retaining the smaller one as a fallback.
-+        const small = usd(gas, need) < 0.05
++        // Leave quote capacity for the invoice itself. Only rank live offers.
++        // History changes the comparison, never the minimum required output.
++        const small = minimum < 0.05
++        const margin =
++          usd(donor, cap) - Math.max(0, usd(target, -free(target, path)))
++        const tight = margin < 0.05 + usd(native(donor)!, donor.gas)
++        const first = small ? (tight && minimum < 0.01 ? 0.02 : 0.05) : 0
++        // Round the optional comparison up to a nickel with room for spread.
++        const larger =
++          minimum < 1 && forecast > Math.max(minimum, first)
++            ? Math.min(1, Math.ceil((forecast * 1.1) / 0.05) * 0.05)
++            : 0
 +        const steps: Step[] = []
-+        for (const floor of small ? [0.05, 0.1, 1] : [0]) {
-+          if (floor === 0.1 && steps.length) continue
++        const floors = new Set(
++          small
++            ? [
++                first,
++                larger || (first === 0.02 ? 0.05 : 0.1),
++                ...(margin < 1 ? [0.3] : []),
++                1,
++              ]
++            : [0, larger]
++        )
++        for (const floor of floors) {
++          // Intermediate sizes are fallbacks for bridge minimums. Keep the $1
++          // comparison when it may fit or another source can fund the invoice.
++          if (steps.length && floor !== larger && floor !== 1) continue
++          if (steps.length && floor === 1 && margin < 1 && sources.length === 1)
++            break
 +          const step = await sizeSwap(
 +            donor,
 +            gas,
 +            cap,
 +            need,
-+            fetchQuote,
++            gasQuote,
 +            'gas',
-+            small ? 1 : deep ? 4 : 2,
++            floor ? 1 : deep ? 4 : 2,
 +            floor
 +          )
 +          if (
@@ -2023,8 +2066,7 @@ index 0000000..f72a494
 +      .flat()
 +      .sort(
 +        (a, b) =>
-+          Math.max(0, cost([a])) - Math.max(0, cost([b])) ||
-+          usd(a.from, a.input) - usd(b.from, b.input)
++          score(a) - score(b) || usd(a.from, a.input) - usd(b.from, b.input)
 +      )
 +  }
 +  const feeShortage = -free(fee, [])
@@ -2157,10 +2199,11 @@ index 0000000..f72a494
 +  payload.toAddress === expected.address
 diff --git a/core/ui/vault/swap/magic/portfolio.ts b/core/ui/vault/swap/magic/portfolio.ts
 new file mode 100644
-index 0000000..250bb28
+index 0000000..7d04487
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/portfolio.ts
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,214 @@
++import type { TransactionRecord } from '@core/ui/transaction-history/core'
 +import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
 +import { getEvmClient } from '@vultisig/core-chain/chains/evm/client'
 +import { evmChainTxFeeFormat } from '@vultisig/core-chain/chains/evm/tx/fee'
@@ -2176,7 +2219,7 @@ index 0000000..250bb28
 +import { currentProductBrand } from '../../../product/brand'
 +import { buildSwapQuoteInput } from '../queries/buildSwapQuoteInput'
 +import { Asset, key, planPayment } from './plan'
-+import { swapBudget } from './reserve'
++import { recentGas, swapBudget } from './reserve'
 +
 +export const readBalance = (coin: AccountCoin) =>
 +  getCoinBalanceQueryAmount(extractAccountCoinKey(coin))
@@ -2198,6 +2241,7 @@ index 0000000..250bb28
 +type Search = {
 +  coins: AccountCoin[]
 +  target: AccountCoin
++  records?: TransactionRecord[]
 +  prices: Record<string, number>
 +  excluded: string[]
 +  amount: bigint
@@ -2213,6 +2257,7 @@ index 0000000..250bb28
 +  coins,
 +  target,
 +  prices,
++  records = [],
 +  excluded,
 +  amount,
 +  deep,
@@ -2236,6 +2281,7 @@ index 0000000..250bb28
 +        balance,
 +        price: Number.isFinite(price) && price > 0 ? price : 0,
 +        gas: 0n,
++        spare: coin.id ? 0n : recentGas(coin, records),
 +        keep:
 +          !coin.id && isChainOfKind(coin.chain, 'solana')
 +            ? BigInt(solanaConfig.walletRentExemptLamports)
@@ -2570,13 +2616,15 @@ index 0000000..f257a9c
 +}
 diff --git a/core/ui/vault/swap/magic/reserve.ts b/core/ui/vault/swap/magic/reserve.ts
 new file mode 100644
-index 0000000..4266671
+index 0000000..f7926f2
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/reserve.ts
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,202 @@
++import type { TransactionRecord } from '@core/ui/transaction-history/core'
 +import { ASSOCIATED_TOKEN_PROGRAM_ID } from '@solana/spl-token'
 +import {
 +  ComputeBudgetProgram,
++  PublicKey,
 +  SystemProgram,
 +  VersionedTransaction,
 +} from '@solana/web3.js'
@@ -2584,7 +2632,9 @@ index 0000000..4266671
 +import { getEvmClient } from '@vultisig/core-chain/chains/evm/client'
 +import { evmChainTxFeeFormat } from '@vultisig/core-chain/chains/evm/tx/fee'
 +import { getSolanaMessageFee } from '@vultisig/core-chain/chains/solana/computeBudget'
++import { getDynamicPriorityFeePrice } from '@vultisig/core-chain/chains/solana/getDynamicPriorityFeePrice'
 +import { solanaConfig } from '@vultisig/core-chain/chains/solana/solanaConfig'
++import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +import { getSwapDestinationAddress } from '@vultisig/core-chain/swap/keysign/getSwapDestinationAddress'
 +import type { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
 +import {
@@ -2659,6 +2709,22 @@ index 0000000..4266671
 +  if (isChainOfKind(chain, 'solana') && tx && 'solana' in tx)
 +    return solanaBudget(from, input, tx.solana.data, tx.solana.networkFee)
 +
++  // A native protocol deposit sends SOL with a memo via the SDK's send path.
++  if (!id && isChainOfKind(chain, 'solana') && 'native' in quote.quote) {
++    const vault = new PublicKey(
++      getSwapDestinationAddress({ quote, fromCoin: from })
++    )
++    const priority = await timeout(
++      getDynamicPriorityFeePrice([vault]),
++      2000
++    ).catch(() => undefined)
++    if (!priority) return {}
++    const micros = BigInt(priority) * BigInt(solanaConfig.priorityFeeLimit)
++    const networkFee =
++      BigInt(solanaConfig.baseFee) + (micros + 999999n) / 1000000n
++    return { networkFee, reserve: (networkFee * 12n + 9n) / 10n }
++  }
++
 +  // Legacy gas pricing (BSC). Match core-mpc's swap headroom and the
 +  // fallback when an unfunded account cannot simulate the proposed call.
 +  if (
@@ -2715,4 +2781,44 @@ index 0000000..4266671
 +          : 1n
 +  }
 +  return { reserve: limit * price * count + nativeExtra, nativeExtra }
++}
++
++// Used only for comparing top-ups when gas is missing. Past receipts
++// cannot lower today's fee, trigger a swap or make a route unaffordable.
++export function recentGas(
++  coin: AccountCoin,
++  records: TransactionRecord[],
++  now = Date.now()
++) {
++  const fees = new Map<string, bigint>()
++  for (const r of records) {
++    if (
++      !r?.data ||
++      r.status !== 'confirmed' ||
++      (r.type !== 'send' && r.type !== 'swap')
++    )
++      continue
++    const chain = r.type === 'swap' ? r.data.fromChain : r.chain
++    const fee = r.data.networkFee
++    const age = now - Date.parse(r.timestamp)
++    if (
++      chain !== coin.chain ||
++      !r.txHash ||
++      !(age >= 0 && age <= 30 * 86400000) ||
++      !fee ||
++      fee.ticker !== coin.ticker ||
++      fee.decimals !== coin.decimals ||
++      typeof fee.amount !== 'string' ||
++      !/^[1-9]\d{0,77}$/.test(fee.amount)
++    )
++      continue
++    fees.set(r.txHash, BigInt(fee.amount))
++  }
++  if (fees.size < 3) return 0n
++  const sorted = [...fees.values()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
++  // Lower median times half a month's activity, capped at 32 operations.
++  return (
++    sorted[Math.floor((fees.size - 1) / 2)] *
++    BigInt(Math.min(32, Math.floor(fees.size / 2)))
++  )
 +}

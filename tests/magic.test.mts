@@ -486,3 +486,86 @@ test('top up a SOL token source to the wallet floor plus its own quoted fee', as
     []
   )
 })
+
+test('fee history only ranks real offers, never displaces the invoice or triggers a top-up', async () => {
+  const target = { ...coin('BSC', 0n, 'USDT'), decimals: 4 }
+  const fee = { ...coin('BSC', 0n), decimals: 4, spare: 0n }
+  const donor = { ...coin('Solana', 13000n), decimals: 4, gas: 1n }
+  const calls: bigint[] = []
+  const pay = () =>
+    search(
+      [target, fee, donor],
+      async (a, b, n) => {
+        if (b === target) return rate(a, b, n)
+        calls.push(n)
+        return rate(a, b, n - (n === 500n ? 20n : n <= 1600n ? 30n : 150n))
+      },
+      30n,
+      false
+    )
+  assert.equal((await pay())[0].steps[0].input, 500n)
+  fee.spare = 1000n
+  const [active] = await pay()
+  assert.ok(active.steps[0].input >= 1500n && active.steps[0].input < 1600n)
+  donor.balance = 10600n
+  assert.equal((await pay())[0].steps[0].input, 500n)
+  fee.balance = 30n
+  calls.length = 0
+  assert.deepEqual(
+    (await pay())[0].steps.map(s => s.kind),
+    ['swap']
+  )
+  assert.equal(calls.length, 0)
+})
+test('a very tight invoice can use a two-cent top-up with a real quote', async () => {
+  const target = { ...coin('BSC', 0n, 'USDT'), decimals: 4 }
+  const fee = { ...coin('BSC', 0n), decimals: 4 }
+  const donor = { ...coin('Solana', 10300n), decimals: 4, gas: 5n }
+  const [plan] = await search([target, fee, donor], rate, 30n, false)
+  assert.equal(plan.steps[0].input, 200n)
+  assert.ok(plan.steps[1].output >= 10050n)
+})
+test('a mid-sized bridge fallback fits when micro quotes fail and $1 would crowd out payment', async () => {
+  const target = { ...coin('BSC', 0n, 'USDT'), decimals: 4 }
+  const fee = { ...coin('BSC', 0n), decimals: 4 }
+  const donor = { ...coin('Solana', 14500n), decimals: 4, gas: 50n }
+  for (const deep of [false, true]) {
+    let calls = 0
+    const [plan] = await search(
+      [target, fee, donor],
+      async (a, b, n) => {
+        calls++
+        if (b === fee && n < 3000n) return null
+        return rate(a, b, b === fee ? n - 2500n : n - 10n)
+      },
+      30n,
+      deep
+    )
+    assert.equal(plan.steps[0].input, 3000n)
+    assert.ok(plan.steps[1].output >= 10050n)
+    assert.ok(calls <= (deep ? 30 : 8))
+  }
+})
+
+test('failed gas comparisons cannot starve the payment quote in quick search', async () => {
+  const target = { ...coin('BSC', 0n, 'USDT'), decimals: 4 }
+  const fee = { ...coin('BSC', 0n), decimals: 4 }
+  const donors = ['Solana', 'Base'].map(chain => ({
+    ...coin(chain as Asset['chain'], 14500n),
+    decimals: 4,
+    gas: 40n,
+  }))
+  let calls = 0
+  const [p] = await search(
+    [target, fee, ...donors],
+    async (a, b, n) => {
+      calls++
+      if (b === fee && n < 3000n) return null
+      return rate(a, b, n)
+    },
+    30n,
+    false
+  )
+  assert.equal(p.steps.at(-1)!.to, target)
+  assert.ok(calls <= 8)
+})

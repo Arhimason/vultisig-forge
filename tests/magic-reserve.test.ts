@@ -9,12 +9,19 @@ import {
   VersionedTransaction,
 } from '@solana/web3.js'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { swapBudget } from './reserve'
+import { recentGas, swapBudget } from './reserve'
 
-const { estimate, approve } = vi.hoisted(() => ({
+const { estimate, approve, priority } = vi.hoisted(() => ({
   estimate: vi.fn(),
+  priority: vi.fn(),
   approve: vi.fn(),
 }))
+vi.mock(
+  '@vultisig/core-chain/chains/solana/getDynamicPriorityFeePrice',
+  () => ({
+    getDynamicPriorityFeePrice: priority,
+  })
+)
 vi.mock('@vultisig/core-chain/chains/evm/client', () => ({
   getEvmClient: () => ({ estimateGas: estimate }),
 }))
@@ -153,4 +160,69 @@ it('counts approval, allowance reset, unknown allowance and direct ERC20 deposit
     reserve: one + 12n,
     nativeExtra: 12n,
   })
+})
+
+it('estimates a native SOL protocol deposit from priority at the inbound account', async () => {
+  const native = { quote: { native: { inbound_address: toPubkey.toBase58() } } }
+  priority.mockResolvedValueOnce(1000000)
+  expect(await swapBudget(sol, 10000000n, native, deadline)).toEqual({
+    networkFee: 105000n,
+    reserve: 126000n,
+  })
+  expect(priority.mock.calls[0][0][0].toBase58()).toBe(toPubkey.toBase58())
+  priority.mockRejectedValueOnce(Error('rpc'))
+  expect(await swapBudget(sol, 10000000n, native, deadline)).toEqual({})
+})
+it('uses distinct current confirmed receipts, lower median and capped activity', () => {
+  const now = Date.parse('2026-12-25T12:00:00Z')
+  const native = { chain: 'BSC', decimals: 18, ticker: 'BNB' }
+  const row = (txHash, amount = '20', extra = {}) => ({
+    txHash,
+    status: 'confirmed',
+    chain: 'BSC',
+    type: 'send',
+    timestamp: new Date(now - 1000).toISOString(),
+    data: { networkFee: { ticker: 'BNB', decimals: 18, amount } },
+    ...extra,
+  })
+  const ignored = [
+    row('pending', '20', { status: 'pending' }),
+    row('failed', '20', { status: 'failed' }),
+    row('old', '1', { timestamp: '2026-11-20T12:00:00Z' }),
+    row('future', '1', { timestamp: '2026-12-30T12:00:00Z' }),
+    row('invalid', '20', { timestamp: '?' }),
+    row('other', '1', { chain: 'Base' }),
+    row('malformed', '1e10'),
+    row('zero', '0'),
+    row('negative', '-5'),
+    row('big', '9'.repeat(1000)),
+    row('notYet', '1', { data: {} }),
+    row('wrong', '1', {
+      data: { networkFee: { ticker: 'BNB', decimals: 9, amount: '1' } },
+    }),
+    row('otherSwap', '1', {
+      type: 'swap',
+      data: { ...row('x').data, fromChain: 'Ethereum' },
+    }),
+  ]
+  const records = [row('a', '10'), row('b'), row('a', '10'), ...ignored]
+  expect(recentGas(native, records, now)).toBe(0n)
+  const swap = row('c', '20', {
+    type: 'swap',
+    data: { ...row('x').data, fromChain: 'BSC' },
+  })
+  expect(
+    recentGas(
+      native,
+      [...records, swap, row('d', '999999999999999999999')],
+      now
+    )
+  ).toBe(40n)
+  expect(
+    recentGas(
+      native,
+      Array.from({ length: 100 }, (_, i) => row('tx' + i)),
+      now
+    )
+  ).toBe(640n)
 })

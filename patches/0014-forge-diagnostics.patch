@@ -757,7 +757,7 @@ index 20d1ecb..f46c40b 100644
      if (!resume) setOptIn(v => (v === false ? false : undefined))
      const task = new AbortController()
      controller.current = task
-@@ -242,31 +263,40 @@ export function Magic() {
+@@ -242,32 +263,41 @@ export function Magic() {
            t,
          })
          if (same || invalid) {
@@ -772,6 +772,7 @@ index 20d1ecb..f46c40b 100644
 -        target,
 -        amount,
 -        prices: prices.data ?? {},
+-        records,
 -        signal: task.signal,
 -        progress: setCount,
 -        estimateSend: () =>
@@ -794,6 +795,7 @@ index 20d1ecb..f46c40b 100644
 -            walletCore,
 -            hexPublicKeyOverride: publicKey ? undefined : vault.publicKeyMldsa,
 +            prices: prices.data ?? {},
++            records,
 +            signal: task.signal,
 +            progress: setCount,
 +            estimateSend: () =>
