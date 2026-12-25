@@ -130,6 +130,45 @@ index 483440a..86be94c 100644
 +  ${borderRadius.sm};
 +  font: inherit;
 +`
+diff --git a/core/ui/chain/security/blockaid/tx/queries/useBlockaidTxScanQuery.ts b/core/ui/chain/security/blockaid/tx/queries/useBlockaidTxScanQuery.ts
+index b67fb6a..b22bcc2 100644
+--- a/core/ui/chain/security/blockaid/tx/queries/useBlockaidTxScanQuery.ts
++++ b/core/ui/chain/security/blockaid/tx/queries/useBlockaidTxScanQuery.ts
+@@ -1,10 +1,12 @@
+ import { useAssertWalletCore } from '@core/ui/chain/providers/WalletCoreProvider'
++import { AutoStart } from '@core/ui/mpc/keysign/prompt/autoStart'
+ import { useIsBlockaidEnabled } from '@core/ui/storage/blockaid'
+ import { usePotentialQuery } from '@lib/ui/query/hooks/usePotentialQuery'
+ import { useTransformQueryDataAsync } from '@lib/ui/query/hooks/useTransformQueryData'
+ import { Query } from '@lib/ui/query/Query'
+ import { getBlockaidTxValidationInput } from '@vultisig/core-mpc/security/blockaid/tx/validation/input'
+ import { KeysignPayload } from '@vultisig/core-mpc/types/vultisig/keysign/v1/keysign_message_pb'
++import { useContext } from 'react'
+ 
+ import {
+   BlockaidTxScanResult,
+@@ -46,9 +48,20 @@ export const useBlockaidTxScanQuery = (
+     ['blockaidTxValidationInput', isBlockaidEnabled]
+   )
+ 
++  const auto = useContext(AutoStart)
+   const txScanQuery = usePotentialQuery(
+     txScanInput.data || undefined,
+-    getBlockaidTxValidationQuery
++    input => {
++      const query = getBlockaidTxValidationQuery(input)
++      if (!auto) return query
++      // Fresh bridge credits may take time to reach the simulator. Only
++      // retry rejected requests. A returned risk verdict is always final.
++      return {
++        ...query,
++        retry: (failures: number) => !auto.signal.aborted && failures < 3,
++        retryDelay: (failures: number) => 1000 * 2 ** failures,
++      }
++    }
+   )
+ 
+   const isPending = txScanInput.isPending || txScanQuery.isPending
 diff --git a/core/ui/mpc/fast/FastVaultPasswordModal.tsx b/core/ui/mpc/fast/FastVaultPasswordModal.tsx
 index ac3a59c..1125da6 100644
 --- a/core/ui/mpc/fast/FastVaultPasswordModal.tsx
@@ -262,14 +301,15 @@ index 0dc06f0..bd0d46f 100644
          withPasswordCache
 diff --git a/core/ui/mpc/keysign/prompt/autoStart.ts b/core/ui/mpc/keysign/prompt/autoStart.ts
 new file mode 100644
-index 0000000..b56c78c
+index 0000000..1b61cf9
 --- /dev/null
 +++ b/core/ui/mpc/keysign/prompt/autoStart.ts
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,11 @@
 +import { createContext } from 'react'
 +
 +export const AutoStart = createContext<
 +  | {
++      scanFailed: string
 +      remember: boolean
 +      signal: AbortSignal
 +      cancel: () => void
@@ -277,7 +317,7 @@ index 0000000..b56c78c
 +  | undefined
 +>(undefined)
 diff --git a/core/ui/mpc/keysign/review/KeysignReviewSheet.tsx b/core/ui/mpc/keysign/review/KeysignReviewSheet.tsx
-index 2054e2e..cf77d0f 100644
+index 2054e2e..e9ace34 100644
 --- a/core/ui/mpc/keysign/review/KeysignReviewSheet.tsx
 +++ b/core/ui/mpc/keysign/review/KeysignReviewSheet.tsx
 @@ -10,7 +10,7 @@ import {
@@ -297,7 +337,7 @@ index 2054e2e..cf77d0f 100644
  import { RefetchableKeysignPayloadQuery } from '../start/refreshKeysignPayload'
  import { resolveStartKeysignPromptProps } from '../start/resolveStartKeysignPromptProps'
  import { StartKeysignPromptWithRefresh } from '../start/StartKeysignPromptWithRefresh'
-@@ -90,8 +91,15 @@ export const KeysignReviewSheet = ({
+@@ -90,8 +91,18 @@ export const KeysignReviewSheet = ({
      new Array(terms.length).fill(false)
    )
  
@@ -309,14 +349,36 @@ index 2054e2e..cf77d0f 100644
 +    error: scanError,
 +  } = useBlockaidTxScanQuery(keysignPayloadQuery)
 +  const auto = useContext(AutoStart)
++  const [scanFailure, setScanFailure] = useState<string>()
 +  useEffect(() => {
-+    if (scanResult || scanError) auto?.cancel()
-+  }, [auto, scanResult, scanError])
++    if (!auto || (!scanResult && !scanError)) return
++    if (scanError && !keysignPayloadQuery.error) setScanFailure(auto.scanFailed)
++    auto.cancel()
++  }, [auto, scanResult, scanError, keysignPayloadQuery.error])
    // "Continue anyway" waives the verdict for the payload it was given for, and
    // that payload only: a rebuilt transaction (new fee settings, a refresh at
    // sign time) is scanned afresh and shows its own warning.
+@@ -110,7 +121,7 @@ export const KeysignReviewSheet = ({
+     t,
+     termsAccepted,
+     keysignPayloadQuery,
+-    isScanning,
++    isScanning: isScanning || Boolean(auto && scanError),
+     extraPendingMessage,
+     disabledMessage,
+     toAddressLabel,
+@@ -153,6 +164,9 @@ export const KeysignReviewSheet = ({
+           </ReviewWarningBanner>
+         ) : (
+           <>
++            {scanFailure && (
++              <ReviewWarningBanner>{scanFailure}</ReviewWarningBanner>
++            )}
+             {terms.length > 0 && (
+               <ReviewTerms
+                 terms={terms}
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index 228a08a..3c75652 100644
+index 228a08a..20d1ecb 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
 @@ -8,6 +8,7 @@ import { getColor } from '@lib/ui/theme/getters'
@@ -435,7 +497,7 @@ index 228a08a..3c75652 100644
      const task = new AbortController()
      controller.current = task
      setError('')
-@@ -341,10 +385,57 @@ export function Magic() {
+@@ -341,10 +385,58 @@ export function Magic() {
      const entry = { ...base, phase: 'review' as const, leg }
      task.signal.throwIfAborted()
      await save(prev, entry)
@@ -459,6 +521,7 @@ index 228a08a..3c75652 100644
 +      from,
 +      automatic: {
 +        signal,
++        scanFailed: c.scanFailed,
 +        remember: permit.prefs.remember,
 +        cancel: () => {
 +          permit.controller.abort()
@@ -494,7 +557,7 @@ index 228a08a..3c75652 100644
      const task = new AbortController()
      controller.current = task
      setBusy(true)
-@@ -415,7 +506,7 @@ export function Magic() {
+@@ -415,7 +507,7 @@ export function Magic() {
      return () => task.abort()
    }, [pending, creditCoin, c.session, scope])
  
@@ -503,7 +566,7 @@ index 228a08a..3c75652 100644
      return (
        <Review
          {...review}
-@@ -424,6 +515,8 @@ export function Magic() {
+@@ -424,6 +516,8 @@ export function Magic() {
          update={update}
          fail={fail}
          close={() => {
@@ -512,7 +575,7 @@ index 228a08a..3c75652 100644
            setReview(undefined)
            if (!review.entry.history.length) void save(review.entry).catch(fail)
          }}
-@@ -641,7 +734,13 @@ export function Magic() {
+@@ -641,7 +735,13 @@ export function Magic() {
                  </section>
                  {!!pending.history.length && <Receipt entry={pending} />}
                  {(pending.phase === 'review' || pending.phase === 'replan') && (
@@ -527,7 +590,7 @@ index 228a08a..3c75652 100644
                      {c.retry}
                    </Button>
                  )}
-@@ -707,7 +806,10 @@ export function Magic() {
+@@ -707,7 +807,10 @@ export function Magic() {
                            {c.cost}
                            <select
                              value={selected}
@@ -539,7 +602,7 @@ index 228a08a..3c75652 100644
                            >
                              {result.plans.map((p, i) => (
                                <option key={i} value={i}>
-@@ -757,14 +859,45 @@ export function Magic() {
+@@ -757,14 +860,45 @@ export function Magic() {
                        </section>
                        {(next || goal.pay) && (
                          <>
@@ -588,7 +651,7 @@ index 228a08a..3c75652 100644
                          </>
                        )}
 diff --git a/core/ui/vault/swap/magic/Review.tsx b/core/ui/vault/swap/magic/Review.tsx
-index 3616c4d..81d424a 100644
+index 3616c4d..b4c9df5 100644
 --- a/core/ui/vault/swap/magic/Review.tsx
 +++ b/core/ui/vault/swap/magic/Review.tsx
 @@ -4,6 +4,7 @@ import { getKeysignSwapPayload } from '@vultisig/core-mpc/keysign/swap/getKeysig
@@ -607,12 +670,13 @@ index 3616c4d..81d424a 100644
  import { StartKeysignFlow } from '../../../mpc/keysign/start/StartKeysignFlow'
  import { StartKeysignProviders } from '../../../mpc/keysign/start/StartKeysignProviders'
  import { useCoreViewState } from '../../../navigation/hooks/useCoreViewState'
-@@ -28,6 +30,12 @@ import { deadline, readBalance } from './portfolio'
+@@ -28,6 +30,13 @@ import { deadline, readBalance } from './portfolio'
  import { changePending, Leg, Pending } from './session'
  
  export type ReviewInput = {
 +  automatic?: {
 +    signal: AbortSignal
++    scanFailed: string
 +    remember: boolean
 +    cancel: () => void
 +    check: (p: KeysignPayload, fee?: bigint) => Promise<boolean>
@@ -620,7 +684,7 @@ index 3616c4d..81d424a 100644
    scope: string
    entry: Pending & { leg: Leg }
    from: Asset
-@@ -70,7 +78,9 @@ export function Review(props: ReviewInput) {
+@@ -70,7 +79,9 @@ export function Review(props: ReviewInput) {
        }
    return (
      <NavigationProvider initialValue={{ history: [view] }}>
@@ -631,7 +695,7 @@ index 3616c4d..81d424a 100644
      </NavigationProvider>
    )
  }
-@@ -110,6 +120,7 @@ function Sign({
+@@ -110,6 +121,7 @@ function Sign({
    fail,
    step,
    checkInvoice,
@@ -639,7 +703,7 @@ index 3616c4d..81d424a 100644
  }: ReviewInput) {
    const [{ keysignPayload, swapQuote }] = useCoreViewState<'keysign'>()
    const c = useMagicCopy()
-@@ -162,6 +173,7 @@ function Sign({
+@@ -162,6 +174,7 @@ function Sign({
              ).catch(() => undefined)
            : undefined,
        ])
@@ -647,7 +711,7 @@ index 3616c4d..81d424a 100644
        if (goal.source && !(await checkInvoice())) throw Error()
        if (
          step &&
-@@ -170,6 +182,7 @@ function Sign({
+@@ -170,6 +183,7 @@ function Sign({
            step.quote.expiresAt <= Date.now())
        )
          throw Error()
@@ -655,7 +719,7 @@ index 3616c4d..81d424a 100644
        const signing: Pending = {
          ...entry,
          id: crypto.randomUUID(),
-@@ -181,6 +194,7 @@ function Sign({
+@@ -181,6 +195,7 @@ function Sign({
          },
        }
        if (!(await changePending(scope, entry.id, signing))) throw Error()
@@ -663,7 +727,7 @@ index 3616c4d..81d424a 100644
        setLocked(signing)
      }
      void claim().catch(() => block(true))
-@@ -193,8 +207,12 @@ function Sign({
+@@ -193,8 +208,12 @@ function Sign({
      publicKey,
      walletCore,
      checkInvoice,
@@ -895,13 +959,15 @@ index 0000000..633fe62
 +  )
 +}
 diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
-index 265f452..5a7994f 100644
+index 265f452..ffd430a 100644
 --- a/core/ui/vault/swap/magic/copy.ts
 +++ b/core/ui/vault/swap/magic/copy.ts
-@@ -1,6 +1,14 @@
+@@ -1,6 +1,16 @@
  import { useTranslation } from 'react-i18next'
  
  const en = {
++  scanFailed:
++    'Auto Fast Sign stopped. Blockaid could not scan this step. Review it before signing manually.',
 +  auto: 'Automatically sign this route, including swaps and the final transfer.',
 +  manual:
 +    'Confirm each step manually. You can enable Auto Fast Sign for this payment.',
@@ -913,10 +979,12 @@ index 265f452..5a7994f 100644
    invoice: 'Invoice from',
    expired:
      'Could not verify this invoice. Check the payment page and reopen Magic.',
-@@ -64,6 +72,14 @@ const en = {
+@@ -64,6 +74,16 @@ const en = {
      'Exclude assets you want to keep. Network fees may still require native coins.',
  }
  const ru: typeof en = {
++  scanFailed:
++    'Auto Fast Sign остановлен. Blockaid не смог проверить этот шаг. Проверьте его перед ручной подписью.',
 +  auto: 'Автоматически подписать обмены и перевод по этому маршруту.',
 +  manual:
 +    'Каждый шаг требует подтверждения. Можно включить Auto Fast Sign для этой оплаты.',

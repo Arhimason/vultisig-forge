@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { getTxBlockaidValidation } from '@vultisig/core-chain/security/blockaid/tx/validation'
+import { KeysignReviewSheet } from '../../../mpc/keysign/review/KeysignReviewSheet'
 import {
   cleanup,
   render,
@@ -246,3 +248,110 @@ it('revocation during refresh prevents navigation', async () => {
   await waitFor(() => expect(controller.signal.aborted).toBe(true))
   expect(navigate).not.toHaveBeenCalled()
 })
+
+vi.mock('@core/ui/chain/providers/WalletCoreProvider', () => ({
+  useAssertWalletCore: () => ({}),
+}))
+vi.mock('@core/ui/storage/blockaid', () => ({
+  useIsBlockaidEnabled: () => true,
+}))
+vi.mock('@vultisig/core-chain/security/blockaid/tx/validation', () => ({
+  getTxBlockaidValidation: vi.fn(),
+}))
+vi.mock('../../../mpc/keysign/review/ReviewSheet', () => ({
+  ReviewSheet: ({ footer, children }) => (
+    <>
+      {children}
+      {footer}
+    </>
+  ),
+}))
+vi.mock('../../../mpc/keysign/review/ReviewWarningBanner', () => ({
+  ReviewWarningBanner: ({ children }) => <p>{children}</p>,
+}))
+vi.mock('../../../mpc/keysign/review/ReviewTerms', () => ({
+  ReviewTerms: () => null,
+}))
+vi.mock('../../../chain/security/blockaid/tx/BlockaidTxScan', () => ({
+  BlockaidTxScan: () => null,
+}))
+vi.mock('../../../chain/security/blockaid/tx/BlockaidRiskReview', () => ({
+  BlockaidRiskReview: () => <div>risk</div>,
+  BlockaidRiskReviewActions: () => null,
+}))
+vi.mock('../../../mpc/keysign/prompt/StartKeysignPrompt', () => ({
+  StartKeysignPrompt: props => <FastVaultStartKeysignPrompt {...props} />,
+}))
+
+it('recovers from two BSC scan errors on the final USDT leg before reading the cache', async () => {
+  const goal = {
+    pay: true,
+    value: '3',
+    address: '0x0000000000000000000000000000000000000002',
+  }
+  const dest = {
+    chain: 'BSC',
+    ticker: 'USDT',
+    decimals: 18,
+    id: '0x55d398326f99059ff775485246999027b3197955',
+    address: '0x0000000000000000000000000000000000000001',
+  }
+  const amount = 3n * 10n ** 18n
+  const swap = {
+    ...step,
+    provider: 'SwapKit',
+    from: { chain: 'Solana', ticker: 'USDC' },
+    to: dest,
+  }
+  const send = { ...route, amount, dest }
+  const grant = authorize('fixture', goal, { ...send, steps: [swap] }, prefs)
+  const afterSwap = { goal, history: [{ cost: 0.0107 }], baseUsd: 3 }
+  expect(matchesRoute(grant, afterSwap, send)).toBe(true)
+  const data = {
+    coin: dest,
+    toAmount: String(amount),
+    toAddress: goal.address,
+    memo: '',
+  }
+  const refetch = vi.fn(async () => ({ data }))
+  const validate = vi.mocked(getTxBlockaidValidation)
+  validate
+    .mockResolvedValueOnce({ result_type: 'Error' })
+    .mockRejectedValueOnce(new Error('temporary'))
+    .mockResolvedValueOnce({ result_type: 'Benign' })
+  cache.mockResolvedValue('fixture')
+  const cancel = vi.fn(() => grant.controller.abort())
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <AutoStart.Provider
+        value={{
+          remember: true,
+          signal: grant.controller.signal,
+          cancel,
+          scanFailed: 'failed',
+        }}
+      >
+        <KeysignReviewSheet
+          title="USDT"
+          onClose={cancel}
+          keysignPayloadQuery={{ data, refetch, error: null, isPending: false }}
+        >
+          USDT
+        </KeysignReviewSheet>
+      </AutoStart.Provider>
+    </QueryClientProvider>
+  )
+  await waitFor(() => expect(validate).toHaveBeenCalledTimes(2), {
+    timeout: 2500,
+  })
+  expect(cache).not.toHaveBeenCalled()
+  expect(navigate).not.toHaveBeenCalled()
+  await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1), {
+    timeout: 4000,
+  })
+  expect(validate).toHaveBeenCalledTimes(3)
+  expect(validate.mock.calls[0][0].chain).toBe('BSC')
+  expect(cache).toHaveBeenCalledTimes(1)
+  expect(refetch).toHaveBeenCalledTimes(1)
+  expect(cancel).not.toHaveBeenCalled()
+}, 9000)

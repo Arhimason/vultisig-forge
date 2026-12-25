@@ -54,7 +54,10 @@ await context.route(/^https?:/, route => {
   const url = new URL(request.url())
   const path = url.pathname
   const send = (json: unknown) => route.fulfill({ json })
-  if (url.href === 'https://api.github.com/repos/Arhimason/vultisig-forge/releases/latest')
+  if (
+    url.href ===
+    'https://api.github.com/repos/Arhimason/vultisig-forge/releases/latest'
+  )
     return send({ tag_name: future, html_url: 'https://example.invalid' })
   if (path.endsWith('/simple/price')) {
     const ids = (url.searchParams.get('ids') || '').split(',')
@@ -204,14 +207,9 @@ try {
 
   await seed({ isCircleVisible: true })
   await expect(id('forge-update')).toHaveAttribute(
-    'href', 'https://github.com/Arhimason/vultisig-forge/releases/tag/' + future
+    'href',
+    'https://github.com/Arhimason/vultisig-forge/releases/tag/' + future
   )
-  await page.evaluate(() => chrome.storage.local.set({
-    forgeRelease: { time: Date.now(), tag: chrome.runtime.getManifest().version_name },
-  }))
-  await reloadHome()
-  await expect(id('vault-action-swap')).toBeVisible()
-  await expect(id('forge-update')).toHaveCount(0)
   await balance(23)
   // Exceed upstream's 2-second idle deadline, even on a busy builder.
   await page.waitForTimeout(2200)
@@ -242,8 +240,18 @@ try {
     async () =>
       (await chrome.storage.local.get('homeDisplay')).homeDisplay === 'combined'
   )
+  await page.evaluate(() =>
+    chrome.storage.local.set({
+      forgeRelease: {
+        time: Date.now(),
+        tag: chrome.runtime.getManifest().version_name,
+      },
+    })
+  )
   await reloadHome()
   await balance(43)
+  await expect(id('forge-update')).toHaveCount(0)
+  console.log('Update link pinned to Forge and current release hidden')
   // The shared header still needs Earn data before the first visit.
   assert.ok(reads.has('circle') && reads.has('resources'))
   await expect(id('defi-page')).toHaveCount(0)

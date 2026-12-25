@@ -483,9 +483,17 @@ try {
       }),
     vault
   )
-  await page.route(/\/evm\/json-rpc\/scan/, route =>
-    route.fulfill({ json: { validation: { result_type: 'Benign' } } })
-  )
+  let verdict = 'Benign'
+  let failures = 2
+  let scans = 0
+  await page.route(/\/evm\/json-rpc\/scan/, route => {
+    scans++
+    return route.fulfill({
+      json: {
+        validation: { result_type: scans <= failures ? 'Error' : verdict },
+      },
+    })
+  })
   await home()
   await page.getByTestId('settings-button').click()
   const limit = page.getByLabel('Magic USD')
@@ -516,6 +524,11 @@ try {
   await magic.getByText('Sign and pay', { exact: true }).click()
   const modal = page.getByTestId('fast-vault-password-modal')
   await modal.waitFor()
+  assert.equal(
+    scans,
+    3,
+    'two transient scan errors must recover before the prompt'
+  )
   assert.equal(await modal.getByRole('checkbox').isChecked(), true)
   await modal.getByText('Remember password for 6 hours').waitFor()
   assert.equal(
@@ -573,15 +586,46 @@ try {
   console.log(
     'Above threshold, unchecked waits for approval despite cached credential'
   )
-  await home()
-  await worker.evaluate(k => chrome.storage.session.remove(k), scope)
-  await shortcut.click()
-  await magic.locator('textarea').fill(recipient)
-  await magic.getByPlaceholder('0.00').fill('0.051')
-  await compare.click()
-  await automatic.waitFor()
-  assert.equal(await automatic.isChecked(), false)
-  await automatic.check()
+  const openAutomatic = async () => {
+    await home()
+    await worker.evaluate(k => chrome.storage.session.remove(k), scope)
+    await shortcut.click()
+    await magic.locator('textarea').fill(recipient)
+    await magic.getByPlaceholder('0.00').fill('0.051')
+    await compare.click()
+    await automatic.waitFor()
+    assert.equal(await automatic.isChecked(), false)
+    await automatic.check()
+    scans = 0
+  }
+  await openAutomatic()
+  failures = 0
+  verdict = 'Warning'
+  await magic.getByText('Sign and pay', { exact: true }).click()
+  await page.getByText('Continue Anyway', { exact: true }).waitFor()
+  assert.equal(scans, 1)
+  assert.equal(await modal.count(), 0)
+  console.log('Blockaid warning stops immediately without retry or password')
+  await openAutomatic()
+  verdict = 'Benign'
+  failures = Infinity
+  await magic.getByText('Sign and pay', { exact: true }).click()
+  await page.getByText(/Auto Fast Sign stopped. Blockaid/).waitFor()
+  await ready.waitFor()
+  assert.equal(scans, 4)
+  assert.equal(await modal.count(), 0)
+  assert.equal(
+    await worker.evaluate(
+      async k => (await chrome.storage.session.get(k))[k].phase,
+      scope
+    ),
+    'review'
+  )
+  console.log(
+    'Persistent Blockaid failure stops before cached Fast Sign and explains why'
+  )
+  failures = 0
+  await openAutomatic()
   let repriced = false
   await page.route(/\/simple\/price/, route => {
     repriced = true
