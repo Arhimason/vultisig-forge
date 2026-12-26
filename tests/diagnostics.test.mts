@@ -9,6 +9,7 @@ import {
   observed,
   record,
 } from './core/ui/forgeDiagnostics.ts'
+import { scanInvoice } from './core/ui/vault/swap/magic/scanInvoice.ts'
 
 let queue = Promise.resolve()
 let storage: Record<string, unknown> = {}
@@ -72,6 +73,44 @@ test('scan failures, timeouts and HTTP errors stay distinct without exception te
     report + JSON.stringify(storage),
     /private|secret|address|amount/
   )
+})
+
+test('invoice diagnostics explain tab failures without page or document data', async () => {
+  await clearDiagnostics()
+  const source = {
+    tab: 582171,
+    origin: 'https://private.invalid',
+    documentKey: 'secret',
+    qr: false,
+  }
+  const tab = { id: source.tab, url: source.origin + '/order', active: true }
+  let state = {}
+  const previous = globalThis.chrome
+  globalThis.chrome = {
+    ...previous,
+    tabs: { get: async () => ({ ...tab, ...state }) },
+  }
+  try {
+    for (const [flags, code] of [
+      [{ status: 'loading' }, 'loading-active'],
+      [{ status: 'loading', active: false }, 'loading-background'],
+      [{ frozen: true }, 'tab-frozen'],
+      [{ discarded: true }, 'tab-discarded'],
+    ]) {
+      state = flags
+      await assert.rejects(scanInvoice([], source))
+      assert.ok((await diagnosticsReport()).includes('magic.invoice ' + code))
+    }
+    state = { pendingUrl: source.origin + '/secret' }
+    assert.equal(await scanInvoice([], source), undefined)
+    assert.match(await diagnosticsReport(), /magic.invoice navigation/)
+    assert.doesNotMatch(
+      JSON.stringify(storage),
+      /private|secret|order|\b582171\b/
+    )
+  } finally {
+    globalThis.chrome = previous
+  }
 })
 
 test('quote failures expose only known SDK categories', async () => {

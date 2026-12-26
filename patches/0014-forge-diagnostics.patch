@@ -404,10 +404,10 @@ index 6d727c8..da3b445 100644
  })
 diff --git a/core/ui/forgeDiagnostics.ts b/core/ui/forgeDiagnostics.ts
 new file mode 100644
-index 0000000..d632c92
+index 0000000..abc42ff
 --- /dev/null
 +++ b/core/ui/forgeDiagnostics.ts
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,234 @@
 +import { Chain } from '@vultisig/core-chain/Chain'
 +
 +const key = 'forgeDiagnostics'
@@ -431,6 +431,8 @@ index 0000000..d632c92
 +  'magic.qr',
 +  'magic.search',
 +  'magic.prepare',
++  'magic.recheck',
++  'magic.presign',
 +  'magic.session',
 +  'rive.webgl2',
 +  'rive.canvas',
@@ -466,6 +468,16 @@ index 0000000..d632c92
 +  'busy',
 +  'expired',
 +  'tab-unavailable',
++  'tab-missing',
++  'tab-frozen',
++  'tab-discarded',
++  'loading-active',
++  'loading-background',
++  'navigation',
++  'document-changed',
++  'inactive',
++  'capture-limit',
++  'capture-failed',
 +  'no-response',
 +  'access-denied',
 +  'asset-unavailable',
@@ -694,7 +706,7 @@ index e9ace34..36031c2 100644
    }, [auto, scanResult, scanError, keysignPayloadQuery.error])
    // "Continue anyway" waives the verdict for the payload it was given for, and
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index 03eae9f..5248253 100644
+index 03eae9f..4bc8508 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
 @@ -19,6 +19,11 @@ import styled, { keyframes } from 'styled-components'
@@ -839,27 +851,33 @@ index 03eae9f..5248253 100644
        if (task.signal.aborted) return
        if (!resume) {
          setResult(value)
-@@ -318,12 +352,19 @@ export function Magic() {
+@@ -312,15 +346,25 @@ export function Magic() {
+   }
+ 
+   async function checkInvoice(signal?: AbortSignal) {
++    const start = Date.now()
++    const stage = signal ? 'magic.recheck' : 'magic.presign'
+     const valid = await deadline(
+       invoiceCurrent(goal, coins, signal),
+       4500
      ).catch((error: unknown) => {
        const offTab =
          error instanceof Error && error.message === 'tab-unavailable'
 +      record(
-+        'magic.invoice',
++        stage,
 +        target?.chain ?? null,
-+        offTab ? 'tab-unavailable' : failureCode(error)
++        offTab ? 'tab-unavailable' : failureCode(error),
++        start
 +      )
        return offTab ? 'invoice-unavailable' : 'invoice-retry'
      })
      if (signal?.aborted) return false
++    if (typeof valid === 'boolean')
++      record(stage, target?.chain ?? null, valid ? 'ok' : 'changed', start)
      if (valid === true) return true
      revoke()
      setOptIn(false)
-+    if (valid === false)
-+      record('magic.invoice', target?.chain ?? null, 'changed')
-     setReview(undefined)
-     setResult(undefined)
-     setError(valid === false ? c.expired : valid)
-@@ -354,6 +395,11 @@ export function Magic() {
+@@ -354,6 +398,11 @@ export function Magic() {
      if (step) {
        if (!hasCurrentQuotes(steps) || history.length >= 12) {
          setResult(undefined)
@@ -871,7 +889,7 @@ index 03eae9f..5248253 100644
          setError(c.changed)
          return
        }
-@@ -375,6 +421,7 @@ export function Magic() {
+@@ -375,6 +424,7 @@ export function Magic() {
        )
        const message = Object.values(errors).find(Boolean)
        if (message) {
@@ -879,7 +897,7 @@ index 03eae9f..5248253 100644
          setError(message)
          return
        }
-@@ -406,6 +453,7 @@ export function Magic() {
+@@ -406,6 +456,7 @@ export function Magic() {
      task.signal.throwIfAborted()
      await save(prev, entry)
      if (task.signal.aborted) return
@@ -887,7 +905,7 @@ index 03eae9f..5248253 100644
      const permit = grant.current
      const current = { ...value, steps, amount }
      if (
-@@ -438,16 +486,28 @@ export function Magic() {
+@@ -438,16 +489,28 @@ export function Magic() {
            )
              return false
            if (scanEnabled) {
@@ -924,7 +942,7 @@ index 03eae9f..5248253 100644
          },
        },
      })
-@@ -455,6 +515,7 @@ export function Magic() {
+@@ -455,6 +518,7 @@ export function Magic() {
    async function proceed() {
      if (!target || !plan || !result || busy) return
      revoke()
@@ -932,7 +950,7 @@ index 03eae9f..5248253 100644
      if (automatic && route && prefs)
        grant.current = authorize(scope, goal, route, prefs)
      const task = new AbortController()
-@@ -476,12 +537,15 @@ export function Magic() {
+@@ -476,12 +540,15 @@ export function Magic() {
        )
        if (task.signal.aborted) return
        if (stale.some(Boolean)) {
@@ -949,7 +967,7 @@ index 03eae9f..5248253 100644
        if (!task.signal.aborted) setError(c.error)
      } finally {
        setBusy(false)
-@@ -496,9 +560,19 @@ export function Magic() {
+@@ -496,9 +563,19 @@ export function Magic() {
      if (!pending || pending.phase !== 'waiting' || !pending.leg) return
      const task = new AbortController()
      const { leg } = pending
@@ -969,7 +987,7 @@ index 03eae9f..5248253 100644
          const entry: Pending =
            settled === 'failed'
              ? { ...pending, id: crypto.randomUUID(), phase: 'failed' }
-@@ -514,7 +588,9 @@ export function Magic() {
+@@ -514,7 +591,9 @@ export function Magic() {
          update(entry)
          if (entry.phase === 'replan') resume(entry)
        })
@@ -1176,7 +1194,7 @@ index 660c183..361af44 100644
        const best = result.ranked.find(
          c => c.quote.safetyFingerprint === result.best.safetyFingerprint
 diff --git a/core/ui/vault/swap/magic/scanInvoice.ts b/core/ui/vault/swap/magic/scanInvoice.ts
-index b4c3130..dd6101e 100644
+index b4c3130..eb34b5c 100644
 --- a/core/ui/vault/swap/magic/scanInvoice.ts
 +++ b/core/ui/vault/swap/magic/scanInvoice.ts
 @@ -1,5 +1,6 @@
@@ -1186,7 +1204,71 @@ index b4c3130..dd6101e 100644
  import { detectInvoice } from './invoice'
  import type { Snapshot } from './invoiceText'
  import type { Goal } from './session'
-@@ -67,7 +68,10 @@ async function codes(id: number, windowId: number) {
+@@ -12,18 +13,34 @@ async function invoiceTab(source?: Source) {
+   const tab = source
+     ? await chrome.tabs.get(source.tab).catch(() => undefined)
+     : (await chrome.tabs.query({ active: true, currentWindow: true }))[0]
+-  if (source && (tab?.frozen || tab?.discarded))
++  if (source && (tab?.frozen || tab?.discarded)) {
++    record(
++      'magic.invoice',
++      null,
++      tab.discarded ? 'tab-discarded' : 'tab-frozen'
++    )
+     throw Error(tab.active ? 'no-response' : 'tab-unavailable')
++  }
+   if (
+     !tab?.id ||
+     !tab.url?.startsWith('https://') ||
+     (source &&
+       (source.tab !== tab.id || new URL(tab.url).origin !== source.origin)) ||
+     tab.pendingUrl
+-  )
++  ) {
++    if (source)
++      record('magic.invoice', null, tab ? 'navigation' : 'tab-missing')
+     return
++  }
+   // Subframes can temporarily put an unchanged invoice back into loading.
+-  if (source && tab.status === 'loading') throw new RetryInvoice('loading')
++  if (source && tab.status === 'loading') {
++    record(
++      'magic.invoice',
++      null,
++      tab.active ? 'loading-active' : 'loading-background'
++    )
++    throw new RetryInvoice('loading')
++  }
+   if (tab.status !== 'complete') return
+   return {
+     id: tab.id,
+@@ -46,7 +63,10 @@ async function codes(id: number, windowId: number) {
+   // captureVisibleTab targets a window, never a tab ID. Guard both sides.
+   const verifyActive = async () => {
+     const [active] = await chrome.tabs.query({ active: true, windowId })
+-    if (active?.id !== id) throw Error('tab-unavailable')
++    if (active?.id !== id) {
++      record('magic.qr', null, 'inactive')
++      throw Error('tab-unavailable')
++    }
+   }
+   await verifyActive()
+   // Opening a side panel may not grant activeTab for this particular tab.
+@@ -62,12 +82,23 @@ async function codes(id: number, windowId: number) {
+         /MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND|Image could not be captured/.test(
+           error.message
+         )
+-      )
++      ) {
++        record(
++          'magic.qr',
++          null,
++          error.message.includes('MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND')
++            ? 'capture-limit'
++            : 'capture-failed'
++        )
+         throw new RetryInvoice('capture')
++      }
        throw error
      })
    await verifyActive()
@@ -1198,13 +1280,13 @@ index b4c3130..dd6101e 100644
    const [{ initZxing }, { readBarcodes }] = await Promise.all([
      import('../../../qr/utils/readQrCode'),
      import('zxing-wasm/reader'),
-@@ -90,23 +94,44 @@ export async function scanInvoice(
+@@ -90,31 +121,65 @@ export async function scanInvoice(
  ) {
    const bound = expected && 'origin' in expected ? expected : undefined
    const tab = await invoiceTab(bound)
 -  if (!tab || (expected && expected.tab !== tab.id)) return
 +  if (!tab || (expected && expected.tab !== tab.id)) {
-+    record('magic.invoice', null, 'tab-unavailable')
++    if (!bound) record('magic.invoice', null, 'tab-unavailable')
 +    return
 +  }
    const message = bound
@@ -1222,21 +1304,33 @@ index b4c3130..dd6101e 100644
 +        throw error
 +      })
    const first = await read()
-   if (!first && bound && !tab.active) throw Error('tab-unavailable')
+-  if (!first && bound && !tab.active) throw Error('tab-unavailable')
 -  if (!first || (expected && expected.documentKey !== first.documentKey)) return
++  if (!first && bound && !tab.active) {
++    record('magic.invoice', null, 'no-response')
++    throw Error('tab-unavailable')
++  }
 +  if (!first || (expected && expected.documentKey !== first.documentKey)) {
-+    record('magic.invoice', null, first ? 'changed' : 'no-response')
++    record('magic.invoice', null, first ? 'document-changed' : 'no-response')
 +    return
 +  }
    // A panel without capture permission can already accept text alone.
    // Never downgrade a scanned QR or silently skip a newly required capture.
    const textOnly = bound?.textOnly && !bound.qr && !tab.active
    const capture = first.media && !textOnly
-   if (capture && !tab.active) throw Error('tab-unavailable')
+-  if (capture && !tab.active) throw Error('tab-unavailable')
 -  const codesFound = capture ? await codes(tab.id, tab.windowId) : []
++  if (capture && !tab.active) {
++    record('magic.qr', null, 'inactive')
++    throw Error('tab-unavailable')
++  }
 +  const codesFound = capture
 +    ? await codes(tab.id, tab.windowId).catch(error => {
-+        record('magic.qr', null, 'error')
++        if (
++          !(error instanceof RetryInvoice) &&
++          !(error instanceof Error && error.message === 'tab-unavailable')
++        )
++          record('magic.qr', null, 'error')
 +        throw error
 +      })
 +    : []
@@ -1248,7 +1342,19 @@ index b4c3130..dd6101e 100644
    if (!match) return
    const last = await read()
    const current = await invoiceTab(bound)
-@@ -122,16 +147,20 @@ export async function scanInvoice(
+   if (
+     (capture && current && !current.active) ||
+     (!last && bound && !tab.active)
+-  )
++  ) {
++    if (capture) record('magic.qr', null, 'inactive')
++    else record('magic.invoice', null, 'no-response')
+     throw Error('tab-unavailable')
++  }
+   if (
+     !last ||
+     current?.id !== tab.id ||
+@@ -122,16 +187,20 @@ export async function scanInvoice(
      current.url !== tab.url ||
      last.documentKey !== first.documentKey ||
      first.media !== last.media
@@ -1271,7 +1377,7 @@ index b4c3130..dd6101e 100644
    const source = {
      tab: tab.id,
      documentKey: first.documentKey,
-@@ -155,6 +184,11 @@ export async function invoiceCurrent(
+@@ -155,6 +224,11 @@ export async function invoiceCurrent(
    const start = performance.now()
    const now = await scanInvoice(coins, source).catch(async (error: unknown) => {
      if (!(error instanceof RetryInvoice)) throw error

@@ -368,6 +368,25 @@ try {
     widget.resolve()
   }
   await page.getByRole('dialog', { name: /send overview/i }).waitFor()
+  await page.waitForFunction(async () => {
+    const { forgeDiagnostics } =
+      await chrome.storage.session.get('forgeDiagnostics')
+    return forgeDiagnostics.some(
+      row =>
+        row.stage === 'magic.recheck' && row.result === 'ok' && row.ms >= 1000
+    )
+  })
+  const { forgeDiagnostics } = await worker.evaluate(() =>
+    chrome.storage.session.get('forgeDiagnostics')
+  )
+  const checks = forgeDiagnostics.map(row => row.stage + ' ' + row.result)
+  assert.ok(checks.includes('magic.qr inactive'))
+  assert.ok(checks.includes('magic.qr capture-failed'))
+  assert.ok(checks.includes('magic.invoice loading-active'))
+  assert.doesNotMatch(
+    JSON.stringify(forgeDiagnostics),
+    /invoice\.test|Image could not be captured/
+  )
   await worker.evaluate(
     k => chrome.storage.session.remove(k),
     'forge.magic.' + vaultId

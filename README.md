@@ -90,9 +90,13 @@ To compare two Magic attempts, clear the log, reload the payment page and try ag
 | `magic.page ambiguous` or `filtered` | Multiple addresses or a safety filter prevented the suggestion. |
 | `magic.panel clicked` then `opened` | Chrome opened the panel and Forge saved the request. |
 | `magic.invoice no-response` | Forge could not read the payment page. Check site access and return to the original tab. |
-| `magic.invoice tab-unavailable` | The invoice tab could not be checked. Return to it and make sure the payment details are visible. |
+| `magic.invoice loading-active` or `loading-background` | Chrome was still loading the original tab. This can happen while a widget loads on a visible page. |
+| `magic.invoice tab-frozen` or `tab-discarded` | Chrome froze or unloaded the original tab. Check whether the original invoice is still there. |
+| `magic.invoice tab-missing`, `navigation` or `document-changed` | Magic could not find the original tab or verify the same page. Check the order and transaction history. |
 | `magic.invoice retryable` or `magic.qr retryable` | The page was loading or Chrome could not capture it. Magic waits 1.2 seconds before checking again. |
-| `magic.invoice timeout` | The invoice check took longer than 4.5 seconds. Check the payment details and choose **Recalculate**. |
+| `magic.recheck` or `magic.presign` | The result and total duration of the invoice check before a route step or before signing. `ok` means the invoice matched. `timeout` means the 4.5-second limit expired. |
+| `magic.qr inactive` | Magic needs the original tab in front to check its images. |
+| `magic.qr capture-limit` or `capture-failed` | Chrome limited the screenshot rate or failed to capture the page. |
 | `magic.qr access-denied` | Chrome denied screen capture. Visible text may still work. |
 | `magic.network ok` | Magic added the network and its native coin to Wallet. |
 | `magic.asset ok` | Magic added the payment token to Wallet. |
