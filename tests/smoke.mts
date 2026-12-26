@@ -309,7 +309,9 @@ try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
     return tab.url?.startsWith('https://invoice.test/')
   })
-  await magic.getByText('Recalculate').evaluate(el => el.click())
+  await magic
+    .getByRole('button', { name: 'Recalculate', exact: true })
+    .evaluate(el => el.click())
   await launch.waitFor()
   await launch.evaluate(el => el.click())
   await page.getByRole('dialog', { name: /send overview/i }).waitFor()
