@@ -141,6 +141,7 @@ try {
   }))
   let scenario: 'normal' | 'costly' | 'unavailable' | 'tight' | 'split' =
     'normal'
+  let fasterMint: string | undefined
   let depleted = false
   let requests = 0
   let sent = false
@@ -200,7 +201,13 @@ try {
         transactionRequest: { data },
         estimate: {
           toAmount: String(output),
-          executionDuration: gas ? 60 : scenario === 'costly' ? undefined : 120,
+          executionDuration: gas
+            ? 60
+            : scenario === 'costly'
+              ? undefined
+              : from === fasterMint
+                ? 35
+                : 120,
           gasCosts: [{ amount: '5000' }],
           feeCosts: [
             {
@@ -461,9 +468,42 @@ try {
   assert.ok(later >= 0)
   splAccounts[later].account.data.parsed.info.tokenAmount.amount = '1999999'
   await expectStop('balance-changed')
+
+  // Two equally priced routes. Switching the faster quote must leave the
+  // default source alone. Selecting a route uses its already loaded times.
+  for (const account of splAccounts)
+    account.account.data.parsed.info.tokenAmount.amount = '9000000'
+  await magic.getByRole('button', { name: 'Quick', exact: true }).click()
+  const chooser = magic.locator('select').filter({ hasText: '#1' })
+  let firstSource: string | undefined
+  for (const coin of stablecoins) {
+    fasterMint = coin.id
+    requests = 0
+    const search = firstSource ? recalculate : magic.getByText('Compare routes')
+    await search.click()
+    await chooser.waitFor()
+    assert.equal(await chooser.inputValue(), '0')
+    const source = legs.nth(1).locator('b')
+    firstSource ??= await source.innerText()
+    assert.equal(await source.innerText(), firstSource)
+    const count = requests
+    assert.ok(count > 0 && count <= 8)
+    const times = []
+    for (const option of ['0', '1']) {
+      await chooser.selectOption(option)
+      const faster = (await source.innerText()).includes(coin.ticker)
+      const time = await estimate.innerText()
+      assert.equal(time, faster ? '~2m' : '~3m')
+      times.push(time)
+    }
+    assert.equal(new Set(times).size, 2)
+    assert.equal(requests, count)
+    assert.equal(await auto.isChecked(), false)
+  }
+  assert.equal(sent, false)
   assert.deepEqual(errors, [])
   console.log(
-    'Magic gas, fee warning, tight invoice, Extended retry, balance change, quote expiry and split funding OK'
+    'Magic gas, fee warning, tight invoice, Extended retry, balance change, quote expiry, split funding and route timing OK'
   )
 } finally {
   await context.close()

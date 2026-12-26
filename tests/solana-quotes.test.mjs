@@ -1,6 +1,8 @@
 // Synthetic quotes only. No RPC, signing or broadcasts.
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { TOKEN_PROGRAM_ID } from '@solana/spl-token'
+import { getSolanaClient } from '@vultisig/core-chain/chains/solana/client'
 import { getLifiSwapQuote } from '@vultisig/core-chain/swap/general/lifi/api/getLifiSwapQuote'
 import { getSwapKitQuote } from '@vultisig/core-chain/swap/general/swapkit/api/getSwapKitQuote'
 import {
@@ -92,6 +94,24 @@ test('LI.FI keeps the original Solana transaction for BSC', async t => {
   const { tx } = await getLifiSwapQuote(input)
   assert.equal(tx.solana.data, 'fixture')
   assert.equal(tx.solana.networkFee, 5000n)
+})
+
+test('LI.FI keeps the estimate through the Solana token account check', async t => {
+  mockQuotes(t, [service], 'NEAR', { lifi: 18 })
+  t.mock.method(getSolanaClient(), 'getAccountInfo', async () => ({
+    owner: TOKEN_PROGRAM_ID,
+  }))
+  const quote = await getLifiSwapQuote({
+    ...input,
+    to: {
+      ...from,
+      ticker: 'USDT',
+      id: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB',
+    },
+  })
+  assert.equal(quote[Symbol.for('forge.swapEtaSeconds')], 18)
+  assert.equal(quote.tx.solana.data, 'fixture')
+  assert.equal(quote.tx.solana.networkFee, 5000n)
 })
 
 test('LI.FI still validates SPL mints within Solana', async t => {
