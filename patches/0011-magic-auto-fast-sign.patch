@@ -1,5 +1,5 @@
 diff --git a/clients/extension/src/components/side-panel/ManageMagic.tsx b/clients/extension/src/components/side-panel/ManageMagic.tsx
-index 483440a..6aeaa4f 100644
+index 483440a..737fb8e 100644
 --- a/clients/extension/src/components/side-panel/ManageMagic.tsx
 +++ b/clients/extension/src/components/side-panel/ManageMagic.tsx
 @@ -1,12 +1,17 @@
@@ -9,8 +9,9 @@ index 483440a..6aeaa4f 100644
 +import { borderRadius } from '@lib/ui/css/borderRadius'
  import { WandSparklesIcon } from '@lib/ui/icons/WandSparklesIcon'
  import { Switch } from '@lib/ui/inputs/switch'
+-import { useEffect, useState } from 'react'
 +import { getColor } from '@lib/ui/theme/getters'
- import { useEffect, useState } from 'react'
++import { useEffect, useLayoutEffect, useRef, useState } from 'react'
  import { useTranslation } from 'react-i18next'
 +import styled from 'styled-components'
  
@@ -20,7 +21,7 @@ index 483440a..6aeaa4f 100644
    const ru = i18n.language.startsWith('ru')
    const [enabled, setEnabled] = useState(true)
    useEffect(() => {
-@@ -22,18 +27,129 @@ export function ManageMagic() {
+@@ -22,18 +27,131 @@ export function ManageMagic() {
    }, [])
    if (!chrome.sidePanel?.open) return null
    return (
@@ -36,7 +37,6 @@ index 483440a..6aeaa4f 100644
 -      }
 -      control={<Switch checked={enabled} size="large" />}
 -      onClick={() => void chrome.storage.local.set({ magicOnPages: !enabled })}
--    />
 +    <>
 +      <SettingsItem
 +        data-testid="magic-on-pages"
@@ -78,28 +78,7 @@ index 483440a..6aeaa4f 100644
 +                ? 'До этой суммы галочка уже стоит. Выше её можно включить вручную.'
 +                : 'Checked by default up to this amount. Above it, opt in per payment.'
 +            }
-+            control={
-+              <Limit
-+                key={prefs.limit}
-+                aria-label="Magic USD"
-+                type="number"
-+                min="0"
-+                step="0.01"
-+                defaultValue={prefs.limit}
-+                onKeyDown={e => {
-+                  if (e.key === 'Enter') e.currentTarget.blur()
-+                }}
-+                onBlur={e => {
-+                  const input = e.currentTarget
-+                  if (!input.value || !input.validity.valid)
-+                    input.value = String(prefs.limit)
-+                  else
-+                    void chrome.storage.local.set({
-+                      magicLimit: input.valueAsNumber,
-+                    })
-+                }}
-+              />
-+            }
++            control={<MagicLimit setting="magicLimit" saved={prefs.limit} />}
 +          />
 +          <SettingsItem
 +            icon={<WandSparklesIcon />}
@@ -111,26 +90,9 @@ index 483440a..6aeaa4f 100644
 +                : '0 to 2 per payment. Up to $0.50 exchanged and $0.05 in losses including fees in total. Set 0 to disable.'
 +            }
 +            control={
-+              <Limit
-+                key={prefs.corrections}
-+                aria-label="Magic top-ups"
-+                type="number"
-+                min="0"
-+                max="2"
-+                step="1"
-+                defaultValue={prefs.corrections}
-+                onKeyDown={e => {
-+                  if (e.key === 'Enter') e.currentTarget.blur()
-+                }}
-+                onBlur={e => {
-+                  const input = e.currentTarget
-+                  if (!input.value || !input.validity.valid)
-+                    input.value = String(prefs.corrections)
-+                  else
-+                    void chrome.storage.local.set({
-+                      magicCorrections: input.valueAsNumber,
-+                    })
-+                }}
++              <MagicLimit
++                setting="magicCorrections"
++                saved={prefs.corrections}
 +              />
 +            }
 +          />
@@ -151,6 +113,46 @@ index 483440a..6aeaa4f 100644
 +        </>
 +      )}
 +    </>
++  )
++}
++
++function MagicLimit({
++  setting,
++  saved,
++}: {
++  setting: 'magicCorrections' | 'magicLimit'
++  saved: number
++}) {
++  // A previous storage write can finish while the next edit is in focus.
++  const field = useRef<HTMLInputElement>(null)
++  const editing = useRef(false)
++  useLayoutEffect(() => {
++    if (field.current && !editing.current) field.current.value = String(saved)
++  }, [saved])
++  const topUps = setting === 'magicCorrections'
++  return (
++    <Limit
++      aria-label={topUps ? 'Magic top-ups' : 'Magic USD'}
++      type="number"
++      min="0"
++      max={topUps ? 2 : undefined}
++      step={topUps ? 1 : 0.01}
++      ref={field}
++      onInput={() => {
++        editing.current = true
++      }}
++      onKeyDown={e => {
++        if (e.key === 'Enter') e.currentTarget.blur()
++      }}
++      onBlur={e => {
++        if (!editing.current) return
++        editing.current = false
++        const input = e.currentTarget
++        if (input.value && input.validity.valid)
++          void chrome.storage.local.set({ [setting]: input.valueAsNumber })
++        else input.value = String(saved)
++      }}
+     />
    )
  }
 +

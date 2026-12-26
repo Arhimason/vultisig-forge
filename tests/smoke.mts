@@ -8,6 +8,7 @@ import {
   toHex,
 } from 'viem'
 import { chromium } from 'playwright'
+import { expect } from '@playwright/test'
 import qrcode from 'qrcode-generator'
 import { resolve } from 'node:path'
 import assert from 'node:assert/strict'
@@ -733,24 +734,64 @@ try {
   await home()
   await page.getByTestId('settings-button').click()
   const corrections = page.getByLabel('Magic top-ups')
+  const limit = page.getByLabel('Magic USD')
+  const savedLimits = () =>
+    worker.evaluate(() =>
+      chrome.storage.local.get(['magicCorrections', 'magicLimit'])
+    )
   assert.equal(await corrections.inputValue(), '2')
+  assert.equal(await limit.inputValue(), '100')
+
+  // Deliver the previous write during a new edit. The other input proves
+  // that React has rendered the update before we check the focused field.
+  await corrections.fill('0')
+  await worker.evaluate(() =>
+    chrome.storage.local.set({ magicCorrections: 1, magicLimit: 90 })
+  )
+  await expect(limit).toHaveValue('90')
+  await expect(corrections).toBeFocused()
+  assert.equal(await corrections.inputValue(), '0')
+  await corrections.press('Enter')
+  await expect
+    .poll(savedLimits)
+    .toEqual({ magicCorrections: 0, magicLimit: 90 })
+  await limit.fill('50.25')
+  await worker.evaluate(() =>
+    chrome.storage.local.set({ magicCorrections: 2, magicLimit: 75 })
+  )
+  await expect(corrections).toHaveValue('2')
+  await expect(limit).toBeFocused()
+  assert.equal(await limit.inputValue(), '50.25')
+  await limit.press('Tab')
+  await expect
+    .poll(savedLimits)
+    .toEqual({ magicCorrections: 2, magicLimit: 50.25 })
+  for (const count of [1, 2, 0]) {
+    await corrections.fill(String(count))
+    await corrections.press('Enter')
+  }
+  await expect
+    .poll(savedLimits)
+    .toEqual({ magicCorrections: 0, magicLimit: 50.25 })
+  await home()
+  await page.getByTestId('settings-button').click()
+  assert.equal(await corrections.inputValue(), '0')
+  assert.equal(await limit.inputValue(), '50.25')
+  await corrections.fill('3')
+  await corrections.press('Enter')
+  assert.equal(await corrections.inputValue(), '0')
+  assert.equal((await savedLimits()).magicCorrections, 0)
+  console.log('Top-up opt-out and USD edits survive storage updates and reload')
   for (const count of [0, 1, 2]) {
     await corrections.fill(String(count))
     await corrections.press('Enter')
-    await page.waitForFunction(
-      async n =>
-        (await chrome.storage.local.get('magicCorrections'))
-          .magicCorrections === n,
-      count
-    )
+    await expect.poll(savedLimits).toMatchObject({ magicCorrections: count })
   }
-  const limit = page.getByLabel('Magic USD')
-  assert.equal(await limit.inputValue(), '100')
   await limit.fill('50')
   await limit.press('Enter')
-  await page.waitForFunction(
-    async () => (await chrome.storage.local.get('magicLimit')).magicLimit === 50
-  )
+  await expect
+    .poll(savedLimits)
+    .toEqual({ magicCorrections: 2, magicLimit: 50 })
   await home()
   await shortcut.click()
   await magic.locator('textarea').fill(recipient)
