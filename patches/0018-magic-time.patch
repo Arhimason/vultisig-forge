@@ -1,0 +1,436 @@
+diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
+index 4086164..ab3d125 100644
+--- a/core/ui/vault/swap/magic/Magic.tsx
++++ b/core/ui/vault/swap/magic/Magic.tsx
+@@ -55,7 +55,7 @@ import {
+   Grant,
+   matchesRoute,
+ } from './autoSign'
+-import { useMagicCopy } from './copy'
++import { useFormatMagicEta, useMagicCopy } from './copy'
+ import { GasDetails } from './GasDetails'
+ import {
+   Asset,
+@@ -70,8 +70,10 @@ import {
+ import { deadline, readBalance, search } from './portfolio'
+ import { label, money, Receipt } from './Receipt'
+ import { Review, ReviewInput } from './Review'
++import { RouteClock } from './RouteClock'
+ import { invoiceCurrent, scanInvoice } from './scanInvoice'
+ import { changePending, Goal, Leg, Pending, readPending } from './session'
++import { routeTime } from './timing'
+ import { track } from './track'
+ import { useMagicPreferences } from './useMagicPreferences'
+ 
+@@ -79,6 +81,9 @@ type Result = Awaited<ReturnType<typeof search>>
+ 
+ export function Magic() {
+   const c = useMagicCopy()
++  const formatTime = useFormatMagicEta()
++  const stepTime = (seconds?: number) =>
++    seconds ? ' · ' + formatTime(seconds) : ''
+   const [{ magicSource }] = useCoreViewState<'swap'>()
+   const { t } = useTranslation()
+   const vault = useCurrentVault()
+@@ -122,6 +127,13 @@ export function Magic() {
+   const address = goal.address.trim()
+   const plan = result?.plans[selected]
+   const next = plan?.steps[0]
++  const timing =
++    plan &&
++    result &&
++    routeTime({
++      steps: plan.steps,
++      send: goal.pay ? result.dest.chain : undefined,
++    })
+   const waiting = pending?.phase === 'waiting' && !error
+   const prefs = useMagicPreferences()
+   const fast = useCurrentVaultSecurityType() === 'fast'
+@@ -468,7 +480,10 @@ export function Magic() {
+       price: a.price,
+       decimals: a.decimals,
+     })
++    const time = routeTime({ steps, send: goal.pay ? dest.chain : undefined })
+     const leg: Leg = {
++      stepSeconds: time.seconds[0],
++      routeSeconds: time.total,
+       from: unit(from),
+       gas: unit(gas),
+       input: String(step?.input ?? amount),
+@@ -615,7 +630,10 @@ export function Magic() {
+                 ...pending,
+                 id: crypto.randomUUID(),
+                 leg: undefined,
+-                history: [...pending.history, settled],
++                history: [
++                  ...pending.history,
++                  { ...settled, confirmedAt: Date.now() },
++                ],
+                 phase: leg.credit ? 'replan' : 'done',
+               }
+         if (!(await changePending(scope, pending.id, entry))) throw Error()
+@@ -810,6 +828,7 @@ export function Magic() {
+                       <small role="status">
+                         {credit ? c.wait : c.waitSend}
+                       </small>
++                      <RouteClock entry={pending} />
+                     </header>
+                   )}
+                   {pending.phase !== 'waiting' && (
+@@ -893,6 +912,7 @@ export function Magic() {
+                 {c.search}
+                 {count > 0 && ' · ' + count}
+               </p>
++              {pending && <RouteClock entry={pending} />}
+             </header>
+             <Button
+               kind="secondary"
+@@ -972,6 +992,7 @@ export function Magic() {
+                                 {c[s.kind]} · {s.provider}
+                                 {s.kind === 'gas' &&
+                                   ' · ' + money(usd(s.from, s.input))}
++                                {stepTime(timing?.seconds[i])}
+                               </small>
+                               <b>
+                                 {display(s.from, s.input)} {label(s.from)}
+@@ -992,7 +1013,10 @@ export function Magic() {
+                           ))}
+                           {goal.pay && (
+                             <li>
+-                              <small>{c.send}</small>
++                              <small>
++                                {c.send}
++                                {stepTime(timing?.seconds[plan.steps.length])}
++                              </small>
+                               <b>
+                                 {goal.value} {label(result.dest)}
+                               </b>
+@@ -1009,6 +1033,16 @@ export function Magic() {
+                               ? '≈ ' + money(plan.cost)
+                               : c.unknownCost}
+                           </b>
++                          {(next || goal.pay) && (
++                            <>
++                              <small>{c.time}</small>
++                              <b data-testid="magic-time">
++                                {timing?.total
++                                  ? formatTime(timing.total)
++                                  : c.noTime}
++                              </b>
++                            </>
++                          )}
+                         </footer>
+                       </section>
+                       {(next || goal.pay) && (
+@@ -1160,6 +1194,10 @@ const Body = styled.div`
+     font-size: 48px;
+     color: ${getColor('primary')};
+   }
++  [role='timer'] {
++    font-variant-numeric: tabular-nums;
++    color: ${getColor('text')};
++  }
+   header b {
+     font-size: 20px;
+   }
+@@ -1169,7 +1207,15 @@ const Body = styled.div`
+     border-top: 1px solid ${getColor('foregroundSuper')};
+     padding-top: 12px;
+   }
+-  footer,
++  footer {
++    display: grid;
++    grid-template-columns: 1fr auto;
++    align-items: center;
++    gap: 8px;
++  }
++  footer b {
++    text-align: end;
++  }
+   .amount,
+   .buffer,
+   .source {
+diff --git a/core/ui/vault/swap/magic/Receipt.tsx b/core/ui/vault/swap/magic/Receipt.tsx
+index e745224..ff5c81f 100644
+--- a/core/ui/vault/swap/magic/Receipt.tsx
++++ b/core/ui/vault/swap/magic/Receipt.tsx
+@@ -3,6 +3,7 @@ import { CircleCheckIcon } from '@lib/ui/icons/CircleCheckIcon'
+ import { useMagicCopy } from './copy'
+ import { display } from './plan'
+ import { Pending, totals, Unit } from './session'
++import { elapsedTime } from './timing'
+ 
+ export const label = (coin: { ticker: string; chain: string }) =>
+   coin.ticker + ' · ' + coin.chain
+@@ -22,6 +23,8 @@ function amount(coin: Unit, n: string) {
+ export function Receipt({ entry }: { entry: Pending }) {
+   const c = useMagicCopy()
+   const { dollars, percent } = totals(entry)
++  const start = entry.history[0]?.sentAt
++  const end = entry.history[entry.history.length - 1]?.confirmedAt
+   return (
+     <>
+       {entry.phase === 'done' && (
+@@ -35,6 +38,11 @@ export function Receipt({ entry }: { entry: Pending }) {
+               {money(dollars)} ·{' '}
+               {percent === null ? '—' : Number(percent.toFixed(6)) + '%'}
+             </b>
++            {start && end && (
++              <small>
++                {c.elapsed} {elapsedTime(start, end)}
++              </small>
++            )}
+             {(percent === null || dollars === null) && (
+               <small>{c.unavailable}</small>
+             )}
+@@ -59,6 +67,9 @@ export function Receipt({ entry }: { entry: Pending }) {
+             <div key={s.hashes.join()}>
+               <small>
+                 {i + 1} · {c[s.kind]} {s.provider} · {money(s.cost)}
++                {s.sentAt &&
++                  s.confirmedAt &&
++                  ' · ' + elapsedTime(s.sentAt, s.confirmedAt)}
+               </small>
+               <b>{amount(s.from, s.input)}</b>
+               {s.credit && s.received && (
+diff --git a/core/ui/vault/swap/magic/Review.tsx b/core/ui/vault/swap/magic/Review.tsx
+index 9a6da8f..cc8992e 100644
+--- a/core/ui/vault/swap/magic/Review.tsx
++++ b/core/ui/vault/swap/magic/Review.tsx
+@@ -236,7 +236,11 @@ function Sign({
+             ...locked,
+             id: crypto.randomUUID(),
+             phase: 'waiting',
+-            leg: { ...locked.leg, hashes: result.txs.map(tx => tx.hash) },
++            leg: {
++              ...locked.leg,
++              sentAt: Date.now(),
++              hashes: result.txs.map(tx => tx.hash),
++            },
+           }
+           void changePending(scope, locked.id, waiting)
+             .then(saved => (saved ? update(waiting) : fail()))
+diff --git a/core/ui/vault/swap/magic/RouteClock.tsx b/core/ui/vault/swap/magic/RouteClock.tsx
+new file mode 100644
+index 0000000..a02afbc
+--- /dev/null
++++ b/core/ui/vault/swap/magic/RouteClock.tsx
+@@ -0,0 +1,34 @@
++import { useEffect, useState } from 'react'
++
++import { useFormatMagicEta, useMagicCopy } from './copy'
++import type { Pending } from './session'
++import { elapsedTime } from './timing'
++
++export function RouteClock({ entry }: { entry: Pending }) {
++  const c = useMagicCopy()
++  const format = useFormatMagicEta()
++  const { leg, history } = entry
++  const start = (history[0] ?? leg)?.sentAt
++  const [now, setNow] = useState(Date.now)
++  useEffect(() => {
++    if (!start) return
++    const timer = setInterval(() => setNow(Date.now()), 1000)
++    return () => clearInterval(timer)
++  }, [start])
++  if (!start) return null
++
++  // A replan replaces the rest of the route. Only count down the current
++  // broadcast, never spend the next step's budget on a delayed bridge.
++  const elapsed = leg?.sentAt ? Math.max(0, (now - leg.sentAt) / 1000) : 0
++  const late = leg?.stepSeconds && elapsed >= leg.stepSeconds
++  return (
++    <small data-testid="magic-clock" role="timer">
++      {late
++        ? c.delayed + ' · '
++        : leg?.routeSeconds && leg.sentAt
++          ? c.left + ' ' + format(leg.routeSeconds - elapsed) + ' · '
++          : null}
++      {c.elapsed} {elapsedTime(start, now)}
++    </small>
++  )
++}
+diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
+index c345bff..94885ed 100644
+--- a/core/ui/vault/swap/magic/copy.ts
++++ b/core/ui/vault/swap/magic/copy.ts
+@@ -1,6 +1,13 @@
+ import { useTranslation } from 'react-i18next'
+ 
++import { useFormatSwapRouteEta } from '../form/advanced/swapRouteEta'
++
+ const en = {
++  time: 'Estimated time',
++  noTime: 'Unavailable',
++  elapsed: 'Elapsed',
++  left: 'Remaining',
++  delayed: 'Taking longer than estimated',
+   scanFailed:
+     'Auto Fast Sign stopped. Blockaid could not scan this step. Review it before signing manually.',
+   auto: 'Automatically sign this route, including swaps and the final transfer.',
+@@ -86,6 +93,11 @@ const en = {
+     'Exclude assets you want to keep. Network fees may still require native coins.',
+ }
+ const ru: typeof en = {
++  time: 'Оценка времени',
++  noTime: 'Нет данных',
++  elapsed: 'Прошло',
++  left: 'Осталось',
++  delayed: 'Дольше, чем ожидалось',
+   scanFailed:
+     'Auto Fast Sign остановлен. Blockaid не смог проверить этот шаг. Проверьте его перед ручной подписью.',
+   auto: 'Автоматически подписать обмены и перевод по этому маршруту.',
+@@ -174,3 +186,15 @@ const ru: typeof en = {
+ }
+ export const useMagicCopy = () =>
+   useTranslation().i18n.language?.startsWith('ru') ? ru : en
++
++export function useFormatMagicEta() {
++  const { i18n } = useTranslation()
++  const formatMinutes = useFormatSwapRouteEta()
++  const seconds = new Intl.NumberFormat(i18n.language, {
++    style: 'unit',
++    unit: 'second',
++    unitDisplay: 'narrow',
++  })
++  return (n: number) =>
++    n > 55 ? formatMinutes(n) : '~' + seconds.format(5 * Math.ceil(n / 5))
++}
+diff --git a/core/ui/vault/swap/magic/session.ts b/core/ui/vault/swap/magic/session.ts
+index a7309ac..8e7e123 100644
+--- a/core/ui/vault/swap/magic/session.ts
++++ b/core/ui/vault/swap/magic/session.ts
+@@ -35,8 +35,12 @@ export type Leg = {
+   hashes: string[]
+   estimated?: string
+   lastValidBlockHeight?: number
++  sentAt?: number
++  stepSeconds?: number
++  routeSeconds?: number
+ }
+ export type Settled = Leg & {
++  confirmedAt?: number
+   fee: string | null
+   received?: string
+   balanceAfter?: string
+diff --git a/core/ui/vault/swap/magic/timing.ts b/core/ui/vault/swap/magic/timing.ts
+new file mode 100644
+index 0000000..99102ad
+--- /dev/null
++++ b/core/ui/vault/swap/magic/timing.ts
+@@ -0,0 +1,75 @@
++import { Chain } from '@vultisig/core-chain/Chain'
++import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
++import { evmChainInfo } from '@vultisig/core-chain/chains/evm/chainInfo'
++
++import type { Step } from './plan'
++
++// UI-only metadata on the live SDK result. Symbols do not enter the quote's
++// serialized fields, safety fingerprint or transaction payload.
++const swapEta = Symbol.for('forge.swapEtaSeconds')
++
++// Rough budgets for a single transfer, never for a bridge. EVM allows two
++// blocks plus a polling interval, rounded up to the next ten seconds.
++const transferBudgets: Partial<Record<Chain, number>> = {
++  [Chain.Bitcoin]: 600,
++  [Chain.BitcoinCash]: 600,
++  [Chain.Dogecoin]: 60,
++  [Chain.Dash]: 150,
++  [Chain.Litecoin]: 150,
++  [Chain.Zcash]: 75,
++  [Chain.Solana]: 20,
++  [Chain.Tron]: 15,
++  [Chain.Ripple]: 10,
++  [Chain.Sui]: 10,
++  [Chain.Ton]: 30,
++  [Chain.Near]: 10,
++  [Chain.Cardano]: 60,
++  [Chain.Polkadot]: 30,
++  [Chain.Bittensor]: 30,
++}
++
++function transferSeconds(chain: Chain) {
++  if (isChainOfKind(chain, 'evm')) {
++    const block = evmChainInfo[chain].blockTime
++    return block ? Math.ceil((2 * block + 2000) / 10000) * 10 : undefined
++  }
++  return isChainOfKind(chain, 'cosmos') ? 15 : transferBudgets[chain]
++}
++
++function swapSeconds({ quote, from, to }: Step): unknown {
++  const result = quote?.quote
++  if (!result) return
++  if ('native' in result) return result.native.total_swap_seconds
++  const { general } = result
++  if (swapEta in general) return general[swapEta]
++  if (
++    from.chain === to.chain &&
++    ['1inch', 'kyber', 'jupiter'].includes(general.provider)
++  )
++    return transferSeconds(from.chain)
++}
++
++type RouteTimeInput = { steps: Step[]; send?: Chain }
++
++export function routeTime({ steps, send }: RouteTimeInput) {
++  const seconds = steps.map(step => {
++    const n = swapSeconds(step)
++    return typeof n === 'number' && n > 0 && n <= 7 * 86400
++      ? Math.ceil(n)
++      : undefined
++  })
++  if (send) seconds.push(transferSeconds(send))
++  // A partial sum would make an unknown bridge appear instantaneous.
++  const total =
++    seconds.length && seconds.every(n => n !== undefined)
++      ? seconds.reduce((sum, n) => sum + n, 0)
++      : undefined
++  return { seconds, total }
++}
++
++export function elapsedTime(start: number, end: number) {
++  const seconds = Math.max(0, Math.floor((end - start) / 1000))
++  const parts = [Math.floor(seconds / 60) % 60, seconds % 60]
++  if (seconds >= 3600) parts.unshift(Math.floor(seconds / 3600))
++  return parts.map(n => String(n).padStart(2, '0')).join(':')
++}
+diff --git a/node_modules/@vultisig/core-chain/dist/swap/general/lifi/api/getLifiSwapQuote.js b/node_modules/@vultisig/core-chain/dist/swap/general/lifi/api/getLifiSwapQuote.js
+index dbc8449..734786e 100644
+--- a/node_modules/@vultisig/core-chain/dist/swap/general/lifi/api/getLifiSwapQuote.js
++++ b/node_modules/@vultisig/core-chain/dist/swap/general/lifi/api/getLifiSwapQuote.js
+@@ -70,6 +70,7 @@ export const getLifiSwapQuote = async ({ amount, affiliateBps, lifiAffiliateConf
+         integrator,
+     });
+     const { transactionRequest, estimate } = quote;
++    const eta = Number.isFinite(estimate.executionDuration) ? estimate.executionDuration : undefined;
+     const chainKind = getChainKind(transfer.from.chain);
+     const { value, gasLimit, data, from, to } = shouldBePresent(transactionRequest);
+     // For Solana SPL-token swaps the destination ATA may not yet exist. LiFi's
+@@ -99,6 +100,7 @@ export const getLifiSwapQuote = async ({ amount, affiliateBps, lifiAffiliateConf
+         return {
+             dstAmount: estimate.toAmount,
+             provider: 'li.fi',
++            [Symbol.for('forge.swapEtaSeconds')]: eta,
+             affiliate: affiliateBps === undefined ? undefined : { affiliateBps, request: 'included' },
+             tx: {
+                 solana: {
+@@ -123,6 +125,7 @@ export const getLifiSwapQuote = async ({ amount, affiliateBps, lifiAffiliateConf
+     return {
+         dstAmount: estimate.toAmount,
+         provider: 'li.fi',
++        [Symbol.for('forge.swapEtaSeconds')]: eta,
+         ...(chainKind === 'evm' ? { maxSlippageBps } : {}),
+         affiliate: affiliateBps === undefined ? undefined : { affiliateBps, request: 'included' },
+         tx: match(chainKind, {
+diff --git a/node_modules/@vultisig/core-chain/dist/swap/general/swapkit/api/getSwapKitQuote.js b/node_modules/@vultisig/core-chain/dist/swap/general/swapkit/api/getSwapKitQuote.js
+index b4f11d4..b1bc81f 100644
+--- a/node_modules/@vultisig/core-chain/dist/swap/general/swapkit/api/getSwapKitQuote.js
++++ b/node_modules/@vultisig/core-chain/dist/swap/general/swapkit/api/getSwapKitQuote.js
+@@ -820,6 +820,7 @@ export const getSwapKitQuote = async ({ from, to, amount, affiliateBps, slippage
+     return {
+         dstAmount: parseExpectedBuyAmount(swapResponse.expectedBuyAmount ?? route.expectedBuyAmount, to.decimals),
+         provider: 'swapkit',
++        [Symbol.for('forge.swapEtaSeconds')]: Number.isFinite(route.estimatedTime?.total) ? route.estimatedTime.total : undefined,
+         affiliate: affiliateBps === undefined ? undefined : { affiliateBps: quoteBody.affiliateFee, request: 'included' },
+         routeProvider,
+         ...(priceImpactFraction === undefined ? {} : { priceImpactFraction }),

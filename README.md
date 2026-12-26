@@ -37,7 +37,11 @@ You can also open **Magic** next to **Swap** in the wallet. This works for QR-on
 1. **Choose a goal.** Use **Pay an address** for a transfer without a memo or tag. Use **Top up my wallet** to set a target balance on your own address. For manual entry, add the destination asset and its network coin to Wallet first.
 2. **Choose funding sources.** Under **Allowed sources**, exclude any assets you want to keep. **Quick** checks for a direct transfer and considers up to two swap sources. **Extended** can combine up to three assets or swap through the network coin. If Quick cannot complete the route, **Try Extended search** keeps your payment details, buffer and source choices.
 3. **Compare routes.** Review the estimated cost and any gas top-up. The default buffer is 0.5% of the shortfall. In the example above, Magic aims to acquire 60.30 USDT to cover the missing 60. Any excess stays in your wallet.
-4. **Start the route.** Keep Magic open while it tracks each step. Open **Route details** to see fees and transaction hashes.
+4. **Start the route.** Keep Magic open while it tracks each step. Open **Route details** to see fees, elapsed times and transaction hashes.
+
+**Estimated time** covers the selected route, including any gas top-up and the final transfer. Magic uses provider estimates for swaps and rough network timings for simple transfers. If a step has no estimate, you can still see the times for the other steps. Timing never affects route selection. Allow extra time for signing, route updates and the merchant's own processing.
+
+The clock starts when Magic receives the first transaction hash. After each swap, Magic updates the remaining time using fresh quotes. A delay keeps the confirmation check running. The receipt shows the time from the first broadcast until Magic observed the last confirmation, including any pauses in between.
 
 **Smart gas** uses your existing balances first. If a network needs gas, Magic compares live top-up quotes and checks whether the rest of the route still fits. A gas swap can fund either the source network or the final transfer. When a gas top-up would leave too little for the invoice, Magic can reprice the buffered payment first and request a smaller gas quote with the remaining funds. When this vault has at least three confirmed sends or swaps with fees on that network in the last 30 days, Magic uses their median fee and frequency to compare offers. History stays local. It cannot trigger a top-up on its own.
 

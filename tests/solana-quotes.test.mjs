@@ -3,6 +3,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { getLifiSwapQuote } from '@vultisig/core-chain/swap/general/lifi/api/getLifiSwapQuote'
 import { getSwapKitQuote } from '@vultisig/core-chain/swap/general/swapkit/api/getSwapKitQuote'
+import {
+  findSwapQuotes,
+  providerPreferenceOrder,
+} from '@vultisig/core-chain/swap/quote/findSwapQuote'
 
 const from = {
   chain: 'Solana', ticker: 'USDC', decimals: 6,
@@ -20,17 +24,29 @@ const service = {
   chain: 'NEAR', protocol: 'NEAR',
 }
 
-function mockQuotes(t, fees = [service], provider = 'NEAR') {
+function mockQuotes(t, fees = [service], provider = 'NEAR', times = {}) {
   t.mock.method(globalThis, 'fetch', async request => {
     const { pathname } = new URL(request.url ?? request)
     const route = { routeId: 'test', providers: [provider], expectedBuyAmount: '99' }
-    if (pathname.endsWith('/v3/quote')) return Response.json({ routes: [route] })
+    if (pathname.endsWith('/v3/quote'))
+      return Response.json({
+        routes: [
+          {
+            ...route,
+            routeId: 'worse',
+            expectedBuyAmount: '98',
+            estimatedTime: { total: 3 },
+          },
+          { ...route, estimatedTime: { total: times.swapkit } },
+        ],
+      })
     if (pathname.endsWith('/v3/swap'))
       return Response.json({ ...route, fees, tx: 'fixture' })
     if (pathname.endsWith('/v1/quote'))
       return Response.json({
         transactionRequest: { data: 'fixture' },
         estimate: {
+          executionDuration: times.lifi,
           toAmount: '99000000000000000000',
           gasCosts: [{ amount: '5000' }],
           feeCosts: [{ amount: '0', token: { address: from.id, decimals: 6, chainId: 1151111081099710 } }],
@@ -39,6 +55,37 @@ function mockQuotes(t, fees = [service], provider = 'NEAR') {
     throw new Error('Unexpected request: ' + pathname)
   })
 }
+
+test('changing only ETA preserves ranked quotes, selected provider and fingerprints', async t => {
+  const times = {}
+  mockQuotes(t, [service], 'NEAR', times)
+  t.mock.method(Date, 'now', () => 1800000000000)
+  const eta = Symbol.for('forge.swapEtaSeconds')
+  const compare = async (lifi, swapkit) => {
+    Object.assign(times, { lifi, swapkit })
+    const { best, ranked } = await findSwapQuotes({
+      from,
+      to,
+      amount: input.amount,
+      excludeProviders: providerPreferenceOrder.filter(
+        p => !['LiFi', 'SwapKit'].includes(p)
+      ),
+    })
+    assert.equal(ranked.length, 2)
+    for (const { quote, providerName } of ranked) {
+      const seconds = providerName === 'LiFi' ? lifi : swapkit
+      assert.equal(
+        quote.quote.general[eta],
+        Number.isFinite(seconds) ? seconds : undefined
+      )
+    }
+    return structuredClone({ best, ranked })
+  }
+  const baseline = await compare()
+  assert.deepEqual(await compare(15, 600), baseline)
+  assert.deepEqual(await compare(600, 15), baseline)
+  assert.deepEqual(await compare('bad', { total: 20 }), baseline)
+})
 
 test('LI.FI keeps the original Solana transaction for BSC', async t => {
   mockQuotes(t)

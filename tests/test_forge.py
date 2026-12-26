@@ -94,6 +94,7 @@ class ForgeTests(unittest.TestCase):
             "0015-vault-setup-fallback",
             "0016-rive-canvas",
             "0017-magic-enable-asset",
+            "0018-magic-time",
         ])
 
     def test_patch_conflict_records_first_failure(self):

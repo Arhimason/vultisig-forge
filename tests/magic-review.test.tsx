@@ -171,10 +171,14 @@ it.each([true, false])(
     const finish = await screen.findByText('mock broadcast')
     expect(store.task.phase).toEqual('signing')
     expect(store.task).not.toHaveProperty('steps')
+    expect(store.task.leg.sentAt).toBeUndefined()
+    const before = Date.now()
     fireEvent.click(finish)
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1))
     expect(store.task.phase).toEqual('waiting')
     expect(store.task.leg.hashes).toEqual(['test'])
+    expect(store.task.leg.sentAt).toBeGreaterThanOrEqual(before)
+    expect(store.task.leg.sentAt).toBeLessThanOrEqual(Date.now())
   }
 )
 it('blocks fee-reduced payment at final refresh', async () => {

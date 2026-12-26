@@ -13,6 +13,7 @@ import {
   type Step,
 } from './core/ui/vault/swap/magic/plan.ts'
 import { settle, totals, type Leg } from './core/ui/vault/swap/magic/session.ts'
+import { elapsedTime, routeTime } from './core/ui/vault/swap/magic/timing.ts'
 
 const coin = (chain: Asset['chain'], balance: bigint, id?: string): Asset => ({
   chain,
@@ -44,6 +45,86 @@ const search = (
     quote,
     signal: new AbortController().signal,
   })
+
+test('route time counts each gas, intermediate, funding and payment leg once', () => {
+  const native = (n: unknown) => ({
+    quote: { native: { total_swap_seconds: n, outbound_delay_seconds: 20 } },
+  })
+  const steps = [
+    { kind: 'gas', quote: native(45) },
+    {
+      kind: 'via',
+      quote: {
+        quote: { general: { [Symbol.for('forge.swapEtaSeconds')]: 19.8 } },
+      },
+    },
+    { kind: 'swap', quote: native(120) },
+  ] as Step[]
+  assert.deepEqual(routeTime({ steps, send: 'BSC' }), {
+    seconds: [45, 20, 120, 10],
+    total: 195,
+  })
+  assert.equal(routeTime({ steps }).total, 185)
+  assert.equal(routeTime({ steps: [], send: 'Ethereum' }).total, 30)
+  assert.equal(routeTime({ steps: [] }).total, undefined)
+  for (const n of [undefined, null, '30', -1, 0, NaN, Infinity, 1e40]) {
+    const partial = [{ quote: native(n) } as Step, ...steps]
+    const result = routeTime({ steps: partial, send: 'BSC' })
+    assert.equal(result.total, undefined)
+    assert.deepEqual(result.seconds, [undefined, 45, 20, 120, 10])
+  }
+})
+
+test('unknown bridges and solver orders never get a simple transfer ETA', () => {
+  const from = coin('Ethereum', 10000n)
+  const estimate = (provider: string, to = from) =>
+    routeTime({
+      steps: [
+        { from, to, quote: { quote: { general: { provider } } } } as Step,
+      ],
+    }).total
+  assert.equal(estimate('1inch'), 30)
+  assert.equal(estimate('1inch', coin('BSC', 0n)), undefined)
+  assert.equal(estimate('cowswap'), undefined)
+  assert.equal(estimate('swapkit'), undefined)
+  assert.equal(estimate('li.fi', coin('BSC', 0n)), undefined)
+  assert.equal(elapsedTime(1000, 999), '00:00')
+  assert.equal(elapsedTime(1000, 92000), '01:31')
+  assert.equal(elapsedTime(1000, 3662000), '01:01:01')
+})
+
+test('faster funding cannot displace the cheaper route or change its inputs', async () => {
+  const assets = [
+    coin('BSC', 0n, 'USDT'),
+    coin('BSC', 10n),
+    coin('Solana', 20000n),
+    coin('Ethereum', 20000n),
+  ]
+  const compare = async (slow: string) => {
+    const plans = await search(
+      assets,
+      async (from, _, n) => ({
+        output: from.chain === 'Solana' ? n : (n * 99n) / 100n,
+        provider: 'fixture',
+        quote: {
+          quote: {
+            native: { total_swap_seconds: from.chain === slow ? 800 : 10 },
+          },
+        } as Step['quote'],
+      }),
+      10n,
+      false
+    )
+    assert.equal(plans.length, 2)
+    assert.equal(plans[0].steps[0].from.chain, 'Solana')
+    assert.equal(routeTime(plans[0]).total, slow === 'Solana' ? 800 : 10)
+    return plans.map(p => ({
+      cost: p.cost,
+      steps: p.steps.map(({ quote, ...step }) => step),
+    }))
+  }
+  assert.deepEqual(await compare('Solana'), await compare('Ethereum'))
+})
 
 test('amounts stay exact, even beyond 53 bits', () => {
   assert.equal(
