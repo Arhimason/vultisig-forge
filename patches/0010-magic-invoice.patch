@@ -292,10 +292,10 @@ index 0000000..7d80379
 +}
 diff --git a/clients/extension/src/content/invoice.ts b/clients/extension/src/content/invoice.ts
 new file mode 100644
-index 0000000..8fe9de2
+index 0000000..df7b08f
 --- /dev/null
 +++ b/clients/extension/src/content/invoice.ts
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,125 @@
 +import { magicButton } from './magicButton'
 +
 +export function listenForInvoice() {
@@ -316,10 +316,11 @@ index 0000000..8fe9de2
 +      return
 +    }
 +    if (
-+      message !== 'forge.magic.invoice' ||
 +      sender.id !== chrome.runtime.id ||
 +      sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('index.html') ||
-+      document.visibilityState !== 'visible' ||
++      (message !== 'forge.magic.recheck:' + documentKey &&
++        (message !== 'forge.magic.invoice' ||
++          document.visibilityState !== 'visible')) ||
 +      !document.body
 +    )
 +      return
@@ -824,7 +825,7 @@ index cb07912..ff7c36d 100644
          toCoin?: CoinKey
          fromAmount?: bigint
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index ffccfab..c091db0 100644
+index ffccfab..06f1696 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
 @@ -18,6 +18,7 @@ import styled, { keyframes } from 'styled-components'
@@ -839,7 +840,7 @@ index ffccfab..c091db0 100644
  import { deadline, readBalance, search } from './portfolio'
  import { label, money, Receipt } from './Receipt'
  import { Review, ReviewInput } from './Review'
-+import { invoiceCurrent, scanInvoice } from './scanInvoice'
++import { focusInvoice, invoiceCurrent, scanInvoice } from './scanInvoice'
  import { changePending, Goal, Leg, Pending, readPending } from './session'
  import { track } from './track'
  
@@ -911,12 +912,20 @@ index ffccfab..c091db0 100644
      await save(pending)
      if (pending?.phase === 'done') edit({ value: '', address: '' })
    }
-@@ -221,12 +267,23 @@ export function Magic() {
+@@ -221,12 +267,25 @@ export function Magic() {
      }
    }
  
-+  function checkInvoice() {
-+    return deadline(invoiceCurrent(goal, coins), 4500).catch(() => false)
++  async function checkInvoice(signal?: AbortSignal) {
++    const valid = await deadline(invoiceCurrent(goal, coins), 4500).catch(
++      () => undefined
++    )
++    if (signal?.aborted) return false
++    if (valid) return true
++    setReview(undefined)
++    setResult(undefined)
++    setError(valid === false ? c.expired : 'invoice-unavailable')
++    return false
 +  }
    async function prepare(
      value: Result,
@@ -924,18 +933,12 @@ index ffccfab..c091db0 100644
      task: AbortController,
      prev?: Pending
    ) {
-+    if (goal.source && !(await checkInvoice())) {
-+      if (!task.signal.aborted) {
-+        setResult(undefined)
-+        setError(c.expired)
-+      }
-+      return
-+    }
++    if (goal.source && !(await checkInvoice(task.signal))) return
 +    task.signal.throwIfAborted()
      const { steps } = value.plans[index]
      const step = steps[0]
      const { dest, fee, sendGas, assets } = value
-@@ -367,6 +424,7 @@ export function Magic() {
+@@ -367,6 +426,7 @@ export function Magic() {
        <Review
          {...review}
          scope={scope}
@@ -943,7 +946,7 @@ index ffccfab..c091db0 100644
          update={update}
          fail={fail}
          close={() => {
-@@ -380,7 +438,12 @@ export function Magic() {
+@@ -380,7 +440,12 @@ export function Magic() {
      <PageContent scrollable data-testid="magic">
        <Body>
          {loaded && !pending && (
@@ -957,7 +960,7 @@ index ffccfab..c091db0 100644
              <div className="mode">
                {[true, false].map(pay => (
                  <button
-@@ -498,7 +561,15 @@ export function Magic() {
+@@ -498,7 +563,32 @@ export function Magic() {
              </details>
            </fieldset>
          )}
@@ -969,12 +972,29 @@ index ffccfab..c091db0 100644
 +              {goal.source.qr && ' · QR'}
 +            </small>
 +          )}
-+          {error && <p role="alert">{error}</p>}
++          {error === 'invoice-unavailable' && goal.source ? (
++            <>
++              <p role="alert">{c.returnToInvoice}</p>
++              <Button
++                kind="secondary"
++                onClick={() => {
++                  if (goal.source)
++                    void focusInvoice(goal.source).catch(() =>
++                      setError(c.expired)
++                    )
++                }}
++              >
++                {c.openInvoice}
++              </Button>
++            </>
++          ) : (
++            error && <p role="alert">{error}</p>
++          )}
 +        </div>
          {pending && !busy ? (
            <>
              {pending.phase === 'done' ? (
-@@ -737,7 +808,10 @@ export function Magic() {
+@@ -737,9 +827,12 @@ export function Magic() {
                <Button
                  kind={result ? 'secondary' : 'primary'}
                  disabled={!amount || !target || (goal.pay && !address)}
@@ -984,8 +1004,11 @@ index ffccfab..c091db0 100644
 +                  void run()
 +                }}
                >
-                 {result ? c.retry : c.find}
+-                {result ? c.retry : c.find}
++                {result || error === 'invoice-unavailable' ? c.retry : c.find}
                </Button>
+             </>
+           )
 diff --git a/core/ui/vault/swap/magic/Review.tsx b/core/ui/vault/swap/magic/Review.tsx
 index 614672b..029d01f 100644
 --- a/core/ui/vault/swap/magic/Review.tsx
@@ -1042,26 +1065,32 @@ index 614672b..029d01f 100644
    if (!locked) return null
    return (
 diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
-index ebf4a71..265f452 100644
+index 3c46c88..7bc8f19 100644
 --- a/core/ui/vault/swap/magic/copy.ts
 +++ b/core/ui/vault/swap/magic/copy.ts
-@@ -1,6 +1,9 @@
+@@ -1,6 +1,12 @@
  import { useTranslation } from 'react-i18next'
  
  const en = {
 +  invoice: 'Invoice from',
 +  expired:
-+    'Could not verify this invoice. Check the payment page and reopen Magic.',
++    'Could not verify this invoice. Check the original page and payment status before continuing.',
++  returnToInvoice:
++    'Payment paused. Return to the invoice tab, then recalculate the route in Magic.',
++  openInvoice: 'Show payment tab',
    surplus: 'Any excess stays in your wallet.',
    fast: 'Quick',
    deep: 'Extended',
-@@ -61,6 +64,9 @@ const en = {
+@@ -73,6 +79,12 @@ const en = {
      'Exclude assets you want to keep. Network fees may still require native coins.',
  }
  const ru: typeof en = {
 +  invoice: 'Счёт со страницы',
 +  expired:
-+    'Не удалось сверить счёт. Проверьте страницу оплаты и откройте Magic заново.',
++    'Не удалось сверить счёт. Проверьте исходную страницу и статус оплаты перед продолжением.',
++  returnToInvoice:
++    'Оплата приостановлена. Вернитесь на вкладку со счётом, затем пересчитайте маршрут в Magic.',
++  openInvoice: 'Открыть вкладку оплаты',
    surplus: 'Излишек останется у вас.',
    fast: 'Быстрый',
    deep: 'Расширенный',
@@ -1428,29 +1457,57 @@ index 0000000..7490c3f
 +}
 diff --git a/core/ui/vault/swap/magic/scanInvoice.ts b/core/ui/vault/swap/magic/scanInvoice.ts
 new file mode 100644
-index 0000000..9393560
+index 0000000..860449a
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/scanInvoice.ts
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,143 @@
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +
 +import { detectInvoice } from './invoice'
 +import type { Snapshot } from './invoiceText'
 +import type { Goal } from './session'
 +
-+async function activeTab() {
-+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
++type Source = NonNullable<Goal['source']>
++
++async function invoiceTab(source?: Source) {
++  const tab = source
++    ? await chrome.tabs.get(source.tab).catch(() => undefined)
++    : (await chrome.tabs.query({ active: true, currentWindow: true }))[0]
++  if (source && (tab?.frozen || tab?.discarded || tab?.status === 'loading'))
++    throw Error('tab-unavailable')
 +  if (
 +    !tab?.id ||
 +    !tab.url?.startsWith('https://') ||
++    (source &&
++      (source.tab !== tab.id || new URL(tab.url).origin !== source.origin)) ||
 +    tab.pendingUrl ||
 +    tab.status !== 'complete'
 +  )
 +    return
-+  return { id: tab.id, windowId: tab.windowId, url: tab.url }
++  return {
++    id: tab.id,
++    windowId: tab.windowId,
++    url: tab.url,
++    active: tab.active,
++  }
 +}
 +
-+async function codes(windowId: number) {
++// Only a user gesture may bring the original page back into view.
++export async function focusInvoice(source: Source) {
++  const tab = await chrome.tabs.get(source.tab)
++  if (!tab.url || tab.pendingUrl || new URL(tab.url).origin !== source.origin)
++    throw Error('tab-unavailable')
++  await chrome.tabs.update(source.tab, { active: true })
++  await chrome.windows.update(tab.windowId, { focused: true })
++}
++
++async function codes(id: number, windowId: number) {
++  // captureVisibleTab targets a window, never a tab ID. Guard both sides.
++  const verifyActive = async () => {
++    const [active] = await chrome.tabs.query({ active: true, windowId })
++    if (active?.id !== id) throw Error('tab-unavailable')
++  }
++  await verifyActive()
 +  // Opening a side panel may not grant activeTab for this particular tab.
 +  // Only fall back to visible text if Chrome denied capture. A previously
 +  // verified QR is still required by invoiceCurrent on subsequent checks.
@@ -1461,7 +1518,8 @@ index 0000000..9393560
 +        return
 +      throw error
 +    })
-+  if (!png) return []
++  await verifyActive()
++  if (!png) return
 +  const [{ initZxing }, { readBarcodes }] = await Promise.all([
 +    import('../../../qr/utils/readQrCode'),
 +    import('zxing-wasm/reader'),
@@ -1477,25 +1535,39 @@ index 0000000..9393560
 +}
 +
 +// No content, screenshots or URL parameters in session storage. Re-read
-+// both the DOM and QR evidence from the same active document before signing.
++// the original document. Only discovery depends on the currently selected tab.
 +export async function scanInvoice(
 +  coins: AccountCoin[],
-+  expected?: Pick<NonNullable<Goal['source']>, 'tab' | 'documentKey'>
++  expected?: Source | Pick<Source, 'tab' | 'documentKey'>
 +) {
-+  const tab = await activeTab()
++  const bound = expected && 'origin' in expected ? expected : undefined
++  const tab = await invoiceTab(bound)
 +  if (!tab || (expected && expected.tab !== tab.id)) return
++  const message = bound
++    ? 'forge.magic.recheck:' + bound.documentKey
++    : 'forge.magic.invoice'
 +  const read = (): Promise<Snapshot | undefined> =>
-+    chrome.tabs.sendMessage(tab.id, 'forge.magic.invoice', { frameId: 0 })
++    chrome.tabs.sendMessage(tab.id, message, { frameId: 0 })
 +  const first = await read()
++  if (!first && bound && !tab.active) throw Error('tab-unavailable')
 +  if (!first || (expected && expected.documentKey !== first.documentKey)) return
-+  const qr = first.media ? await codes(tab.windowId) : []
++  // A panel without capture permission can already accept text alone.
++  // Never downgrade a scanned QR or silently skip a newly required capture.
++  const textOnly = bound?.textOnly && !bound.qr && !tab.active
++  const capture = first.media && !textOnly
++  if (capture && !tab.active) throw Error('tab-unavailable')
++  const codesFound = capture ? await codes(tab.id, tab.windowId) : []
++  const qr = codesFound ?? []
 +  const match = detectInvoice(first, qr, coins)
 +  if (!match) return
 +  const last = await read()
-+  const current = await activeTab()
++  const current = await invoiceTab(bound)
++  if ((capture && !current?.active) || (!last && bound && !tab.active))
++    throw Error('tab-unavailable')
 +  if (
 +    !last ||
 +    current?.id !== tab.id ||
++    current.windowId !== tab.windowId ||
 +    current.url !== tab.url ||
 +    last.documentKey !== first.documentKey ||
 +    first.media !== last.media
@@ -1514,6 +1586,7 @@ index 0000000..9393560
 +    documentKey: first.documentKey,
 +    origin: new URL(tab.url).origin,
 +    qr: qr.length > 0,
++    ...(!codesFound && { textOnly: true }),
 +    ...(first.ticket && { ticket: first.ticket }),
 +  }
 +  return { ...match, source }
@@ -1532,10 +1605,10 @@ index 0000000..9393560
 +  )
 +}
 diff --git a/core/ui/vault/swap/magic/session.ts b/core/ui/vault/swap/magic/session.ts
-index 85439ba..a7309ac 100644
+index 85439ba..f943a0e 100644
 --- a/core/ui/vault/swap/magic/session.ts
 +++ b/core/ui/vault/swap/magic/session.ts
-@@ -1,6 +1,13 @@
+@@ -1,6 +1,14 @@
  import type { Chain } from '@vultisig/core-chain/Chain'
  import type { TxStatusResult } from '@vultisig/core-chain/tx/status/resolver'
  export type Goal = {
@@ -1544,6 +1617,7 @@ index 85439ba..a7309ac 100644
 +    documentKey: string
 +    origin: string
 +    qr: boolean
++    textOnly?: boolean
 +    ticket?: string
 +  }
    asset: string

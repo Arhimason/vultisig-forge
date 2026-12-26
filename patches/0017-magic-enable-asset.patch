@@ -184,10 +184,10 @@ index ff7c36d..b5cd536 100644
          toCoin?: CoinKey
          fromAmount?: bigint
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index f46c40b..20f8365 100644
+index b01331d..0c9f0fa 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
-@@ -8,6 +8,7 @@ import { getColor } from '@lib/ui/theme/getters'
+@@ -9,6 +9,7 @@ import { getColor } from '@lib/ui/theme/getters'
  import { Chain } from '@vultisig/core-chain/Chain'
  import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
  import { areEqualCoins } from '@vultisig/core-chain/coin/Coin'
@@ -195,7 +195,7 @@ index f46c40b..20f8365 100644
  import { getBlockaidTxValidationInput } from '@vultisig/core-mpc/security/blockaid/tx/validation/input'
  import { toKeysignLibType } from '@vultisig/core-mpc/types/utils/libType'
  import { getVaultId } from '@vultisig/core-mpc/vault/Vault'
-@@ -28,6 +29,8 @@ import { useCoreViewState } from '../../../navigation/hooks/useCoreViewState'
+@@ -29,6 +30,8 @@ import { useCoreViewState } from '../../../navigation/hooks/useCoreViewState'
  import { usePasscode } from '../../../passcodeEncryption/state/passcode'
  import { useIsPasscodeRequired } from '../../../passcodeEncryption/state/useIsPasscodeRequired'
  import { useIsBlockaidEnabled } from '../../../storage/blockaid'
@@ -204,7 +204,7 @@ index f46c40b..20f8365 100644
  import { SendCoinInput } from '../../send/components/SendCoinInput'
  import { SendInputContainer } from '../../send/components/SendInputContainer'
  import {
-@@ -41,6 +44,7 @@ import {
+@@ -42,6 +45,7 @@ import {
    useCurrentVaultSecurityType,
  } from '../../state/currentVault'
  import { usePortfolioVaultCoins } from '../../state/currentVaultCoins'
@@ -212,7 +212,7 @@ index f46c40b..20f8365 100644
  import {
    authorize,
    budget,
-@@ -68,6 +72,9 @@ export function Magic() {
+@@ -79,6 +83,9 @@ export function Magic() {
    const { t } = useTranslation()
    const vault = useCurrentVault()
    const walletCore = useAssertWalletCore()
@@ -222,7 +222,7 @@ index f46c40b..20f8365 100644
    const scope = 'forge.magic.' + getVaultId(vault)
    const coins = usePortfolioVaultCoins().filter(
      coin => !coin.isHidden && coin.address
-@@ -159,9 +166,29 @@ export function Magic() {
+@@ -171,9 +178,29 @@ export function Magic() {
    const auto = useRef(false)
    const scan = useEffectEvent(async (signal: AbortSignal) => {
      record('magic.invoice', null, 'waiting')
@@ -255,7 +255,7 @@ index f46c40b..20f8365 100644
      if (
        !coin ||
        validateSendReceiver({
-@@ -175,25 +202,48 @@ export function Magic() {
+@@ -187,25 +214,48 @@ export function Magic() {
        record('magic.invoice', coin?.chain ?? null, 'invalid-recipient')
        return
      }
@@ -448,7 +448,7 @@ index fed4b6b..0ec74b5 100644
    } catch (error) {
      if (error instanceof Error && error.message === 'ambiguous')
 diff --git a/core/ui/vault/swap/magic/scanInvoice.ts b/core/ui/vault/swap/magic/scanInvoice.ts
-index 187f591..b3c7108 100644
+index d2069f9..b07d0aa 100644
 --- a/core/ui/vault/swap/magic/scanInvoice.ts
 +++ b/core/ui/vault/swap/magic/scanInvoice.ts
 @@ -1,7 +1,7 @@
@@ -460,22 +460,20 @@ index 187f591..b3c7108 100644
  import type { Snapshot } from './invoiceText'
  import type { Goal } from './session'
  
-@@ -50,7 +50,10 @@ async function codes(windowId: number) {
- // both the DOM and QR evidence from the same active document before signing.
+@@ -79,7 +79,8 @@ async function codes(id: number, windowId: number) {
+ // the original document. Only discovery depends on the currently selected tab.
  export async function scanInvoice(
    coins: AccountCoin[],
--  expected?: Pick<NonNullable<Goal['source']>, 'tab' | 'documentKey'>
-+  expected?: Pick<NonNullable<Goal['source']>, 'tab' | 'documentKey'> & {
-+    ticket?: string
-+  },
+-  expected?: Source | Pick<Source, 'tab' | 'documentKey'>
++  expected?: Source | Pick<Source, 'tab' | 'documentKey' | 'ticket'>,
 +  wallet?: InvoiceWallet
  ) {
-   const tab = await activeTab()
-   if (!tab || (expected && expected.tab !== tab.id)) {
-@@ -78,8 +81,14 @@ export async function scanInvoice(
-         throw error
+   const bound = expected && 'origin' in expected ? expected : undefined
+   const tab = await invoiceTab(bound)
+@@ -118,8 +119,14 @@ export async function scanInvoice(
        })
      : []
+   const qr = codesFound ?? []
 -  const match = detectInvoice(first, qr, coins, reason =>
 -    record('magic.invoice', null, reason)
 +  const inventory =
@@ -489,8 +487,8 @@ index 187f591..b3c7108 100644
    )
    if (!match) return
    const last = await read()
-@@ -89,12 +98,13 @@ export async function scanInvoice(
-     current?.id !== tab.id ||
+@@ -132,12 +139,13 @@ export async function scanInvoice(
+     current.windowId !== tab.windowId ||
      current.url !== tab.url ||
      last.documentKey !== first.documentKey ||
 +    (match.enable && first.ticket !== last.ticket) ||

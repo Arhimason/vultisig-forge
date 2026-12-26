@@ -307,6 +307,57 @@ try {
     }
   })
   assert.ok(source.ticket)
+  // Keep the panel open while an unrelated tab becomes active. Only the
+  // document-bound request may read the original page in the background.
+  const otherTab = await context.newPage()
+  await otherTab.goto('data:text/html,Other')
+  await otherTab.bringToFront()
+  const backgroundRead = () =>
+    page.evaluate(async ({ tab, documentKey }) => {
+      const panel = chrome.extension
+        .getViews()
+        .find(
+          w =>
+            w !== window &&
+            w.document.querySelector('[data-testid="magic-invoice"]')
+        )!
+      const api = panel.chrome.tabs
+      const wrong = await api.sendMessage(
+        tab!,
+        'forge.magic.recheck:different',
+        {
+          frameId: 0,
+        }
+      )
+      const current = await api.sendMessage(
+        tab!,
+        'forge.magic.recheck:' + documentKey,
+        { frameId: 0 }
+      )
+      return {
+        active: (await api.get(tab!)).active,
+        wrong: !!wrong,
+        same: current?.documentKey === documentKey,
+        lines: current?.rows.map(row => row.text).join(' '),
+      }
+    }, source)
+  const hidden = await backgroundRead()
+  assert.equal(hidden.active, false)
+  assert.equal(hidden.wrong, false)
+  assert.equal(hidden.same, true)
+  assert.match(hidden.lines, /Send exactly 3 USDT/)
+  await tab
+    .locator('#state')
+    .evaluate(el => (el.textContent = 'Awaiting funds'))
+  assert.match((await backgroundRead()).lines, /Awaiting funds/)
+  await tab
+    .locator('#state')
+    .evaluate(el => (el.textContent = 'Waiting for payment'))
+  await otherTab.close()
+  await tab.bringToFront()
+  console.log(
+    'Side panel reads the bound inactive document and observes changes OK'
+  )
   // Exercise only the status relay with an isolated synthetic task.
   const scope = 'forge.magic.fixture'
   const stage = async (phase: string, credit = false) => {

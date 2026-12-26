@@ -5,6 +5,7 @@ import { knownTokens } from '@vultisig/core-chain/coin/knownTokens'
 import { detectInvoice } from './core/ui/vault/swap/magic/invoice.ts'
 import { key } from './core/ui/vault/swap/magic/plan.ts'
 import {
+  focusInvoice,
   invoiceCurrent,
   scanInvoice,
 } from './core/ui/vault/swap/magic/scanInvoice.ts'
@@ -120,7 +121,11 @@ test('bind re-check to the same tab, document, origin and exact payment', async 
     status: 'complete',
   }
   globalThis.chrome = {
-    tabs: { query: async () => [tab], sendMessage: async () => snapshot },
+    tabs: {
+      query: async () => [tab],
+      get: async () => tab,
+      sendMessage: async () => snapshot,
+    },
   }
   const goal = await scanInvoice(coins)
   assert.deepEqual(goal, {
@@ -148,6 +153,155 @@ test('bind re-check to the same tab, document, origin and exact payment', async 
     calls++ ? page(invoice.replace(address, other)) : snapshot
   assert.equal(await scanInvoice(coins), undefined)
   delete globalThis.chrome
+})
+
+test('only rechecks can read the original inactive tab, never a different invoice', async () => {
+  const tab = {
+    id: 1,
+    windowId: 8,
+    url: 'https://shop.test/order',
+    status: 'complete',
+    active: true,
+    frozen: false,
+    discarded: false,
+  }
+  const otherTab = { ...tab, id: 2 }
+  let snapshot = page(invoice)
+  const messages: unknown[] = []
+  const focus: unknown[] = []
+  let captures = 0
+  globalThis.chrome = {
+    windows: { update: async (...args) => focus.push(args) },
+    tabs: {
+      query: async () => [tab.active ? tab : otherTab],
+      get: async id => {
+        assert.equal(id, tab.id)
+        return tab
+      },
+      update: async (...args) => focus.push(args),
+      captureVisibleTab: async () => {
+        captures++
+        throw Error('activeTab')
+      },
+      sendMessage: async (...args) => {
+        messages.push(args)
+        return snapshot
+      },
+    },
+  }
+  try {
+    const goal = await scanInvoice(coins)
+    assert.ok(goal)
+    messages.length = 0
+    tab.active = false
+    assert.equal(
+      await scanInvoice(coins, { tab: 1, documentKey: 'one' }),
+      undefined
+    )
+    assert.equal(await invoiceCurrent(goal, coins), true)
+    assert.deepEqual(
+      messages,
+      Array(2).fill([1, 'forge.magic.recheck:one', { frameId: 0 }])
+    )
+    for (const text of [
+      invoice.replace(address, other),
+      invoice.replace('12.50', '13'),
+      invoice + ' Expired',
+      invoice + ' Paid',
+      invoice.replace('Ethereum', 'BSC'),
+    ]) {
+      snapshot = page(text)
+      assert.equal(await invoiceCurrent(goal, coins), false)
+    }
+    snapshot = { ...page(invoice), media: true }
+    await assert.rejects(invoiceCurrent(goal, coins), /tab-unavailable/)
+    assert.equal(captures, 0)
+    tab.active = true
+    const textOnly = await scanInvoice(coins)
+    assert.equal(captures, 1)
+    tab.active = false
+    assert.equal(await invoiceCurrent(textOnly, coins), true)
+    await assert.rejects(
+      invoiceCurrent(
+        { ...textOnly, source: { ...textOnly.source, qr: true } },
+        coins
+      ),
+      /tab-unavailable/
+    )
+    assert.equal(captures, 1)
+    snapshot = page(invoice)
+    for (const state of ['frozen', 'discarded']) {
+      tab[state] = true
+      await assert.rejects(invoiceCurrent(goal, coins), /tab-unavailable/)
+      tab[state] = false
+    }
+    assert.deepEqual(focus, [])
+    await focusInvoice(goal.source)
+    assert.deepEqual(focus, [
+      [1, { active: true }],
+      [8, { focused: true }],
+    ])
+    tab.url = 'https://another.test/'
+    await assert.rejects(focusInvoice(goal.source))
+    assert.equal(focus.length, 2)
+    chrome.tabs.get = async () => {
+      throw Error('closed')
+    }
+    assert.equal(await invoiceCurrent(goal, coins), false)
+  } finally {
+    delete globalThis.chrome
+  }
+})
+
+test('a tab switch during a text read is safe, during QR capture it blocks signing', async () => {
+  const tab = {
+    id: 1,
+    windowId: 1,
+    url: 'https://invoice.test',
+    status: 'complete',
+    active: true,
+  }
+  let media = false
+  let captures = 0
+  globalThis.chrome = {
+    tabs: {
+      query: async () => [tab.active ? tab : { ...tab, id: 2 }],
+      get: async () => ({ ...tab }),
+      sendMessage: async () => {
+        tab.active = false
+        return { ...page(invoice), media }
+      },
+      captureVisibleTab: async () => {
+        captures++
+        throw Error('activeTab')
+      },
+    },
+  }
+  try {
+    const goal = {
+      ...expected,
+      source: {
+        tab: 1,
+        documentKey: 'one',
+        origin: 'https://invoice.test',
+        qr: false,
+      },
+    }
+    assert.equal(await invoiceCurrent(goal, coins), true)
+    tab.active = true
+    media = true
+    await assert.rejects(invoiceCurrent(goal, coins), /tab-unavailable/)
+    assert.equal(captures, 0)
+    tab.active = true
+    chrome.tabs.sendMessage = async () => ({ ...page(invoice), media })
+    chrome.tabs.captureVisibleTab = async () => {
+      tab.active = false
+      throw Error('activeTab')
+    }
+    await assert.rejects(invoiceCurrent(goal, coins), /tab-unavailable/)
+  } finally {
+    delete globalThis.chrome
+  }
 })
 
 const payment = [
@@ -224,11 +378,17 @@ test('explicit amount takes precedence over labelled fees and limits', () => {
 })
 test('capture permission fallback cannot remove previously verified QR evidence', async () => {
   const snapshot = { ...blocks(payment), media: true }
+  const tab = {
+    id: 1,
+    windowId: 1,
+    url: 'https://invoice.test',
+    status: 'complete',
+    active: true,
+  }
   globalThis.chrome = {
     tabs: {
-      query: async () => [
-        { id: 1, windowId: 1, url: 'https://invoice.test', status: 'complete' },
-      ],
+      query: async () => [tab],
+      get: async () => tab,
       sendMessage: async () => snapshot,
       captureVisibleTab: async () => {
         throw new Error('activeTab permission required')

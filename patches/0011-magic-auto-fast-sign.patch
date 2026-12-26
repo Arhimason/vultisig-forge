@@ -378,7 +378,7 @@ index 2054e2e..e9ace34 100644
                <ReviewTerms
                  terms={terms}
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index c091db0..5e95590 100644
+index 06f1696..e033552 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
 @@ -9,6 +9,7 @@ import { getColor } from '@lib/ui/theme/getters'
@@ -422,7 +422,7 @@ index c091db0..5e95590 100644
  import { GasDetails } from './GasDetails'
  import {
 @@ -49,6 +64,7 @@ import { Review, ReviewInput } from './Review'
- import { invoiceCurrent, scanInvoice } from './scanInvoice'
+ import { focusInvoice, invoiceCurrent, scanInvoice } from './scanInvoice'
  import { changePending, Goal, Leg, Pending, readPending } from './session'
  import { track } from './track'
 +import { useMagicPreferences } from './useMagicPreferences'
@@ -497,7 +497,16 @@ index c091db0..5e95590 100644
      const task = new AbortController()
      controller.current = task
      setError('')
-@@ -352,10 +396,58 @@ export function Magic() {
+@@ -273,6 +317,8 @@ export function Magic() {
+     )
+     if (signal?.aborted) return false
+     if (valid) return true
++    revoke()
++    setOptIn(false)
+     setReview(undefined)
+     setResult(undefined)
+     setError(valid === false ? c.expired : 'invoice-unavailable')
+@@ -354,10 +400,58 @@ export function Magic() {
      const entry = { ...base, phase: 'review' as const, leg }
      task.signal.throwIfAborted()
      await save(prev, entry)
@@ -557,7 +566,7 @@ index c091db0..5e95590 100644
      const task = new AbortController()
      controller.current = task
      setBusy(true)
-@@ -419,7 +511,7 @@ export function Magic() {
+@@ -421,7 +515,7 @@ export function Magic() {
      return () => task.abort()
    }, [pending, creditCoin, c.session, scope])
  
@@ -566,7 +575,7 @@ index c091db0..5e95590 100644
      return (
        <Review
          {...review}
-@@ -428,6 +520,8 @@ export function Magic() {
+@@ -430,6 +524,8 @@ export function Magic() {
          update={update}
          fail={fail}
          close={() => {
@@ -575,7 +584,7 @@ index c091db0..5e95590 100644
            setReview(undefined)
            if (!review.entry.history.length) void save(review.entry).catch(fail)
          }}
-@@ -645,7 +739,13 @@ export function Magic() {
+@@ -664,7 +760,13 @@ export function Magic() {
                  </section>
                  {!!pending.history.length && <Receipt entry={pending} />}
                  {(pending.phase === 'review' || pending.phase === 'replan') && (
@@ -590,7 +599,7 @@ index c091db0..5e95590 100644
                      {c.retry}
                    </Button>
                  )}
-@@ -724,7 +824,10 @@ export function Magic() {
+@@ -743,7 +845,10 @@ export function Magic() {
                            {c.cost}
                            <select
                              value={selected}
@@ -602,7 +611,7 @@ index c091db0..5e95590 100644
                            >
                              {result.plans.map((p, i) => (
                                <option key={i} value={i}>
-@@ -790,14 +893,45 @@ export function Magic() {
+@@ -809,14 +914,45 @@ export function Magic() {
                        </section>
                        {(next || goal.pay) && (
                          <>
@@ -972,7 +981,7 @@ index 0000000..759e647
 +  )
 +}
 diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
-index 265f452..ffd430a 100644
+index 7bc8f19..53697c0 100644
 --- a/core/ui/vault/swap/magic/copy.ts
 +++ b/core/ui/vault/swap/magic/copy.ts
 @@ -1,6 +1,16 @@
@@ -991,8 +1000,8 @@ index 265f452..ffd430a 100644
 +  cap: 'Estimated fee and swap cost limit',
    invoice: 'Invoice from',
    expired:
-     'Could not verify this invoice. Check the payment page and reopen Magic.',
-@@ -64,6 +74,16 @@ const en = {
+     'Could not verify this invoice. Check the original page and payment status before continuing.',
+@@ -79,6 +89,16 @@ const en = {
      'Exclude assets you want to keep. Network fees may still require native coins.',
  }
  const ru: typeof en = {
@@ -1008,7 +1017,7 @@ index 265f452..ffd430a 100644
 +  cap: 'Лимит расчётных расходов на обмены и комиссии',
    invoice: 'Счёт со страницы',
    expired:
-     'Не удалось сверить счёт. Проверьте страницу оплаты и откройте Magic заново.',
+     'Не удалось сверить счёт. Проверьте исходную страницу и статус оплаты перед продолжением.',
 diff --git a/core/ui/vault/swap/magic/useMagicPreferences.ts b/core/ui/vault/swap/magic/useMagicPreferences.ts
 new file mode 100644
 index 0000000..a57a934

@@ -254,6 +254,7 @@ try {
   await invoiceTab
     .locator('#sum')
     .evaluate(el => (el.textContent = 'Pay 0.2 ETH'))
+  await page.bringToFront()
   await launch.evaluate(button => button.click())
   await magic.getByText(/Could not verify this invoice/).waitFor()
   assert.equal(
@@ -284,6 +285,41 @@ try {
   await detected.filter({ hasText: /QR/ }).waitFor()
   await launch.waitFor()
   assert.equal(await magic.getByPlaceholder('0.00').inputValue(), '0.2')
+  await page.bringToFront()
+  await page.evaluate(() => {
+    const capture = chrome.tabs.captureVisibleTab
+    chrome.tabs.captureVisibleTab = async (...args) => {
+      const [tab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      })
+      if (!tab.url?.startsWith('https://invoice.test/'))
+        document.body.dataset.wrongCapture = 'yes'
+      return capture(...args)
+    }
+  })
+  await launch.click()
+  await magic.getByText(/Payment paused/).waitFor()
+  assert.equal(
+    await page.locator('body').getAttribute('data-wrong-capture'),
+    null
+  )
+  await magic.getByText('Show payment tab').click()
+  await page.waitForFunction(async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+    return tab.url?.startsWith('https://invoice.test/')
+  })
+  await magic.getByText('Recalculate').evaluate(el => el.click())
+  await launch.waitFor()
+  await launch.evaluate(el => el.click())
+  await page.getByRole('dialog', { name: /send overview/i }).waitFor()
+  await worker.evaluate(
+    k => chrome.storage.session.remove(k),
+    'forge.magic.' + vaultId
+  )
+  console.log(
+    'QR paused off-tab, no unrelated capture, explicit return and review OK'
+  )
   await withQR(recipient.slice(0, -1) + '2')
   // Allow the full 4.5 s scan deadline before asserting a negative result.
   await page.waitForTimeout(4600)
@@ -370,6 +406,30 @@ try {
 
   assert.equal(await page.getByTestId('swap-form').count(), 0)
   assert.match(await swapReview.innerText(), /0\.1005\s*ETH/)
+  // Bind the synthetic broadcast below to a real, subsequently inactive page.
+  const bill = await context.newPage()
+  await bill.route('https://invoice.test/token', route =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: `<section>Send exactly 100 USDC on Ethereum<p style="overflow-wrap:anywhere">${recipient}</p></section>`,
+    })
+  )
+  await bill.goto('https://invoice.test/token')
+  await bill.locator('[data-vultisig-magic]').waitFor()
+  const source = await page.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+    const snapshot = await chrome.tabs.sendMessage(
+      tab.id!,
+      'forge.magic.invoice',
+      { frameId: 0 }
+    )
+    return {
+      tab: tab.id,
+      documentKey: snapshot.documentKey,
+      origin: 'https://invoice.test',
+      qr: false,
+    }
+  })
   // Simulate a resumed broadcast in the disposable session only. No passwords,
   // signatures, live RPC or production hooks in the extension.
   const origin = Date.now()
@@ -387,6 +447,7 @@ try {
         key: scope,
         entry: {
           ...entry,
+          goal: { ...entry.goal, source },
           phase: 'waiting',
           id: 'test-' + digit,
           leg: {
@@ -428,6 +489,14 @@ try {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   assert.equal(await hasMotion(), false)
   await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.bringToFront()
+  assert.equal(
+    await page.evaluate(
+      async id => (await chrome.tabs.get(id)).active,
+      source.tab
+    ),
+    false
+  )
   tokenBalance = 100500000n
   receiptReady = true
   await sendReview.waitFor({ timeout: 15000 })
@@ -443,6 +512,8 @@ try {
   assert.equal(payment.leg.input, '100000000')
   assert.equal(payment.goal.address, recipient)
   assert.equal(payment.history.length, 1)
+  assert.deepEqual(payment.goal.source, source)
+  await bill.close()
   await waiting.waitFor()
   assert.equal(await timer.innerText(), 'Remaining ~20s · Elapsed 00:55')
   assert.equal(await hasMotion(), true)
