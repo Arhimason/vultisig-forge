@@ -1,8 +1,8 @@
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index 3629821..2de7dbe 100644
+index 5cff2aa..26abd2a 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
-@@ -55,7 +55,7 @@ import {
+@@ -56,7 +56,7 @@ import {
    Grant,
    matchesRoute,
  } from './autoSign'
@@ -11,7 +11,7 @@ index 3629821..2de7dbe 100644
  import { GasDetails } from './GasDetails'
  import {
    Asset,
-@@ -70,8 +70,10 @@ import {
+@@ -71,8 +71,10 @@ import {
  import { deadline, readBalance, search } from './portfolio'
  import { label, money, Receipt } from './Receipt'
  import { Review, ReviewInput } from './Review'
@@ -22,7 +22,7 @@ index 3629821..2de7dbe 100644
  import { track } from './track'
  import { useMagicPreferences } from './useMagicPreferences'
  
-@@ -79,6 +81,9 @@ type Result = Awaited<ReturnType<typeof search>>
+@@ -80,6 +82,9 @@ type Result = Awaited<ReturnType<typeof search>>
  
  export function Magic() {
    const c = useMagicCopy()
@@ -32,7 +32,7 @@ index 3629821..2de7dbe 100644
    const [{ magicSource }] = useCoreViewState<'swap'>()
    const { t } = useTranslation()
    const vault = useCurrentVault()
-@@ -122,6 +127,13 @@ export function Magic() {
+@@ -133,6 +138,13 @@ export function Magic() {
    const address = goal.address.trim()
    const plan = result?.plans[selected]
    const next = plan?.steps[0]
@@ -43,10 +43,10 @@ index 3629821..2de7dbe 100644
 +      steps: plan.steps,
 +      send: goal.pay ? result.dest.chain : undefined,
 +    })
-   const waiting = pending?.phase === 'waiting' && !error
+   const reason = pause && pause.id === pending?.id ? pause.reason : undefined
+   const waiting = pending?.phase === 'waiting' && !error && !reason
    const prefs = useMagicPreferences()
-   const fast = useCurrentVaultSecurityType() === 'fast'
-@@ -486,7 +498,10 @@ export function Magic() {
+@@ -498,7 +510,10 @@ export function Magic() {
        price: a.price,
        decimals: a.decimals,
      })
@@ -57,7 +57,7 @@ index 3629821..2de7dbe 100644
        from: unit(from),
        gas: unit(gas),
        input: String(step?.input ?? amount),
-@@ -633,7 +648,10 @@ export function Magic() {
+@@ -686,7 +701,10 @@ export function Magic() {
                  ...pending,
                  id: crypto.randomUUID(),
                  leg: undefined,
@@ -69,15 +69,15 @@ index 3629821..2de7dbe 100644
                  phase: leg.credit ? 'replan' : 'done',
                }
          if (!(await changePending(scope, pending.id, entry))) throw Error()
-@@ -849,6 +867,7 @@ export function Magic() {
+@@ -952,6 +970,7 @@ export function Magic() {
                        <small role="status">
                          {credit ? c.wait : c.waitSend}
                        </small>
 +                      <RouteClock entry={pending} />
                      </header>
                    )}
-                   {pending.phase !== 'waiting' && (
-@@ -932,6 +951,7 @@ export function Magic() {
+                   {reason && (
+@@ -1046,6 +1065,7 @@ export function Magic() {
                  {c.search}
                  {count > 0 && ' · ' + count}
                </p>
@@ -85,7 +85,7 @@ index 3629821..2de7dbe 100644
              </header>
              <Button
                kind="secondary"
-@@ -1011,6 +1031,7 @@ export function Magic() {
+@@ -1125,6 +1145,7 @@ export function Magic() {
                                  {c[s.kind]} · {s.provider}
                                  {s.kind === 'gas' &&
                                    ' · ' + money(usd(s.from, s.input))}
@@ -93,7 +93,7 @@ index 3629821..2de7dbe 100644
                                </small>
                                <b>
                                  {display(s.from, s.input)} {label(s.from)}
-@@ -1031,7 +1052,10 @@ export function Magic() {
+@@ -1145,7 +1166,10 @@ export function Magic() {
                            ))}
                            {goal.pay && (
                              <li>
@@ -105,7 +105,7 @@ index 3629821..2de7dbe 100644
                                <b>
                                  {goal.value} {label(result.dest)}
                                </b>
-@@ -1048,6 +1072,16 @@ export function Magic() {
+@@ -1162,6 +1186,16 @@ export function Magic() {
                                ? '≈ ' + money(plan.cost)
                                : c.unknownCost}
                            </b>
@@ -122,7 +122,7 @@ index 3629821..2de7dbe 100644
                          </footer>
                        </section>
                        {(next || goal.pay) && (
-@@ -1203,6 +1237,10 @@ const Body = styled.div`
+@@ -1326,6 +1360,10 @@ const Body = styled.div`
      font-size: 48px;
      color: ${getColor('primary')};
    }
@@ -133,7 +133,7 @@ index 3629821..2de7dbe 100644
    header b {
      font-size: 20px;
    }
-@@ -1212,7 +1250,15 @@ const Body = styled.div`
+@@ -1335,7 +1373,15 @@ const Body = styled.div`
      border-top: 1px solid ${getColor('foregroundSuper')};
      padding-top: 12px;
    }
@@ -151,7 +151,7 @@ index 3629821..2de7dbe 100644
    .buffer,
    .source {
 diff --git a/core/ui/vault/swap/magic/Receipt.tsx b/core/ui/vault/swap/magic/Receipt.tsx
-index e745224..ff5c81f 100644
+index 3df3e68..d824a4c 100644
 --- a/core/ui/vault/swap/magic/Receipt.tsx
 +++ b/core/ui/vault/swap/magic/Receipt.tsx
 @@ -3,6 +3,7 @@ import { CircleCheckIcon } from '@lib/ui/icons/CircleCheckIcon'
@@ -183,9 +183,9 @@ index e745224..ff5c81f 100644
              {(percent === null || dollars === null) && (
                <small>{c.unavailable}</small>
              )}
-@@ -59,6 +67,9 @@ export function Receipt({ entry }: { entry: Pending }) {
-             <div key={s.hashes.join()}>
-               <small>
+@@ -61,6 +69,9 @@ export function Receipt({ entry }: { entry: Pending }) {
+                 {s.correction &&
+                   c.correction + ' · ' + money(s.correction.inputUsd) + ' · '}
                  {i + 1} · {c[s.kind]} {s.provider} · {money(s.cost)}
 +                {s.sentAt &&
 +                  s.confirmedAt &&
@@ -194,10 +194,10 @@ index e745224..ff5c81f 100644
                <b>{amount(s.from, s.input)}</b>
                {s.credit && s.received && (
 diff --git a/core/ui/vault/swap/magic/Review.tsx b/core/ui/vault/swap/magic/Review.tsx
-index 9a6da8f..cc8992e 100644
+index 43c2d02..46ff5f3 100644
 --- a/core/ui/vault/swap/magic/Review.tsx
 +++ b/core/ui/vault/swap/magic/Review.tsx
-@@ -236,7 +236,11 @@ function Sign({
+@@ -248,7 +248,11 @@ function Sign({
              ...locked,
              id: crypto.randomUUID(),
              phase: 'waiting',
@@ -255,7 +255,7 @@ index 0000000..9ced03a
 +  )
 +}
 diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
-index 5871350..a7b4cac 100644
+index 284ba49..2f7bacc 100644
 --- a/core/ui/vault/swap/magic/copy.ts
 +++ b/core/ui/vault/swap/magic/copy.ts
 @@ -1,6 +1,14 @@
@@ -273,7 +273,7 @@ index 5871350..a7b4cac 100644
    scanFailed:
      'Auto Fast Sign stopped. Blockaid could not scan this step. Review it before signing manually.',
    auto: 'Automatically sign this route, including swaps and the final transfer.',
-@@ -91,6 +99,11 @@ const en = {
+@@ -110,6 +118,11 @@ const en = {
      'Exclude assets you want to keep. Network fees may still require native coins.',
  }
  const ru: typeof en = {
@@ -285,7 +285,7 @@ index 5871350..a7b4cac 100644
    scanFailed:
      'Auto Fast Sign остановлен. Blockaid не смог проверить этот шаг. Проверьте его перед ручной подписью.',
    auto: 'Автоматически подписать обмены и перевод по этому маршруту.',
-@@ -184,3 +197,19 @@ const ru: typeof en = {
+@@ -223,3 +236,19 @@ const ru: typeof en = {
  }
  export const useMagicCopy = () =>
    useTranslation().i18n.language?.startsWith('ru') ? ru : en
@@ -306,10 +306,10 @@ index 5871350..a7b4cac 100644
 +  }
 +}
 diff --git a/core/ui/vault/swap/magic/session.ts b/core/ui/vault/swap/magic/session.ts
-index f943a0e..724c5ce 100644
+index d179c48..e114b71 100644
 --- a/core/ui/vault/swap/magic/session.ts
 +++ b/core/ui/vault/swap/magic/session.ts
-@@ -36,8 +36,12 @@ export type Leg = {
+@@ -39,8 +39,12 @@ export type Leg = {
    hashes: string[]
    estimated?: string
    lastValidBlockHeight?: number
@@ -321,7 +321,7 @@ index f943a0e..724c5ce 100644
 +  confirmedAt?: number
    fee: string | null
    received?: string
-   balanceAfter?: string
+   payoutConfirmed?: boolean
 diff --git a/core/ui/vault/swap/magic/timing.ts b/core/ui/vault/swap/magic/timing.ts
 new file mode 100644
 index 0000000..fb9ab75

@@ -15,11 +15,14 @@ import { FastVaultStartKeysignPrompt } from '../../../mpc/keysign/prompt/FastVau
 import {
   authorize,
   checkBudget,
+  correctionFor,
   eligible,
   defaultChecked,
   matchesRoute,
   readPreferences,
 } from './autoSign'
+import { key, planPayment } from './plan'
+import { settle } from './session'
 
 const { navigate, prices, tokenPrices, cache } = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -73,7 +76,7 @@ vi.mock('@lib/ui/buttons/IconButton', () => ({
     </button>
   ),
 }))
-const prefs = { enabled: true, remember: true, limit: 100 }
+const prefs = { enabled: true, remember: true, limit: 100, corrections: 2 }
 const fee = {
   chain: 'BSC',
   address: 'own',
@@ -543,5 +546,326 @@ it('retains the SOL minimum after a refreshed native or SPL send fee', async () 
       checkBudget(grant, { ...entry, baseUsd: 7 }, plan, payload, fee)
     expect(await check(6000n)).toBe(true)
     expect(await check(6001n)).toBe(false)
+  }
+})
+
+it.each([
+  [0, 0],
+  [1, 1],
+  [2, 2],
+  [3, 0],
+  [-1, 0],
+  [0.5, 0],
+  ['2', 0],
+  [null, 0],
+])(
+  'reads the per-payment top-up count %j and fails closed',
+  async (input, expected) => {
+    local.mockResolvedValue({ magicCorrections: input })
+    expect((await readPreferences()).corrections).toBe(expected)
+  }
+)
+
+const recovery = () => {
+  const goal = { ...entry.goal, excluded: [], bps: 50 }
+  const dest = { ...token, decimals: 4, balance: 9600n }
+  const source = { ...fee, decimals: 4, gas: 10n }
+  const swap = {
+    ...step,
+    from: source,
+    to: dest,
+    input: 10100n,
+    output: 10000n,
+  }
+  const original = {
+    ...route,
+    fee: source,
+    assets: [source, dest],
+    dest,
+    steps: [swap],
+  }
+  const grant = authorize('fixture', goal, original, prefs)
+  const previous = {
+    kind: 'swap',
+    provider: swap.provider,
+    from: { asset: key(source) },
+    credit: { asset: key(dest), expected: '10000' },
+    received: '9600',
+    balanceAfter: '9600',
+    fee: '10',
+    gas: source,
+    cost: 0.051,
+    estimatedFee: false,
+    payoutConfirmed: true,
+    shortfallUsd: 0.04,
+  }
+  const pending = { ...entry, baseUsd: 1, goal, history: [previous] }
+  const first = { ...swap, input: 430n, output: 420n }
+  const plan = { ...original, steps: [first] }
+  const correction = correctionFor(grant, pending, plan)
+  const queued = { ...pending, leg: { correction } }
+  return { grant, previous, pending, plan, first, queued, correction }
+}
+it('retains invoice and original budget through a verified token shortfall', async () => {
+  const { grant, pending, plan, queued, correction } = recovery()
+  expect(correction.need).toBe('400')
+  expect(matchesRoute(grant, pending, plan)).toBe(true)
+  const capture = vi.fn()
+  expect(await checkBudget(grant, queued, plan, payload, 10n, capture)).toBe(
+    true
+  )
+  expect(capture).toHaveBeenCalledWith(correction)
+  expect(matchesRoute(grant, pending, { ...plan, amount: 9999n })).toBe(false)
+  expect(
+    await checkBudget(
+      grant,
+      { ...queued, history: [{ ...pending.history[0], cost: 1.03 }] },
+      plan,
+      payload,
+      10n
+    )
+  ).toBe(false)
+  expect(await checkBudget(grant, queued, plan, payload, 11n)).toBe(false)
+  prices.mockResolvedValueOnce({ bnb: 2 })
+  expect(await checkBudget(grant, queued, plan, payload, 10n)).toBe(false)
+  local.mockResolvedValueOnce({ magicCorrections: 0 })
+  expect(await checkBudget(grant, queued, plan, payload, 10n)).toBe(false)
+  grant.prefs = { ...prefs, corrections: 0 }
+  expect(matchesRoute(grant, pending, plan)).toBe(false)
+  expect(await checkBudget(grant, queued, plan, payload, 10n)).toBe(false)
+  expect(matchesRoute(grant, pending, { ...plan, steps: [] })).toBe(true)
+})
+it('limits all corrections together, counts them after JSON restore and requires a shrinking deficit', async () => {
+  const { grant, previous, pending, plan, first, correction } = recovery()
+  const second = {
+    ...first,
+    to: { ...first.to, balance: 9990n },
+    input: 14n,
+    output: 12n,
+  }
+  const route = { ...plan, dest: second.to, steps: [second] }
+  const settled = {
+    ...previous,
+    credit: { ...previous.credit, expected: '420' },
+    balanceAfter: '9990',
+    received: '390',
+    cost: 0.005,
+    correction,
+  }
+  const restore = JSON.parse(
+    JSON.stringify({ ...settled, gas: { price: 1, decimals: 4 } })
+  )
+  const after = { ...pending, history: [previous, restore] }
+  expect(matchesRoute(grant, after, route)).toBe(true)
+  const allowed = correctionFor(grant, after, route)
+  expect(
+    await checkBudget(
+      grant,
+      { ...after, leg: { correction: allowed } },
+      route,
+      payload,
+      10n
+    )
+  ).toBe(true)
+  for (const change of [
+    { cost: 0.02 },
+    { estimatedFee: true },
+    { correction: { ...correction, need: '10' } },
+    { correction: { ...correction, inputUsd: 0.499 } },
+  ])
+    expect(
+      matchesRoute(
+        grant,
+        { ...after, history: [previous, { ...restore, ...change }] },
+        route
+      )
+    ).toBe(false)
+  const third = { ...after, history: [previous, restore, restore] }
+  expect(matchesRoute(grant, third, route)).toBe(false)
+  expect(matchesRoute(grant, third, { ...route, steps: [] })).toBe(true)
+  grant.prefs = { ...prefs, corrections: 1 }
+  expect(matchesRoute(grant, after, route)).toBe(false)
+})
+it('rejects unconfirmed, unnecessary, underfunded and unrelated extra swaps', () => {
+  const { grant, pending, plan, first, previous } = recovery()
+  for (const change of [
+    { payoutConfirmed: false },
+    { received: '10000' },
+    { balanceAfter: '9700' },
+    { shortfallUsd: 0.06 },
+  ])
+    expect(
+      matchesRoute(
+        grant,
+        { ...pending, history: [{ ...previous, ...change }] },
+        plan
+      )
+    ).toBe(false)
+  for (const change of [
+    { output: 401n },
+    { input: 5001n, output: 5000n },
+    { input: 600n },
+    { provider: 'different' },
+    { from: { ...first.from, excluded: true } },
+    { from: { ...first.from, balance: 0n } },
+    { to: { ...first.to, balance: 10000n } },
+    { quote: { recipient: 'other' } },
+    { kind: 'via' },
+    { nativeExtra: 1n },
+  ])
+    expect(
+      matchesRoute(grant, pending, {
+        ...plan,
+        steps: [{ ...first, ...change }],
+      })
+    ).toBe(false)
+  expect(matchesRoute(grant, pending, { ...plan, steps: [first, first] })).toBe(
+    false
+  )
+  grant.goal.excluded.push(previous.from.asset)
+  expect(matchesRoute(grant, pending, plan)).toBe(false)
+})
+it('funds gas before the unchanged swap and never treats a correction as that swap', () => {
+  const { grant, pending, plan, first, previous } = recovery()
+  const gas = {
+    ...first.to,
+    id: undefined,
+    chain: 'Ethereum',
+    priceProviderId: 'ethereum',
+    gas: 10n,
+  }
+  const top = { ...first, kind: 'gas', to: gas }
+  const dest = { ...first.to, chain: gas.chain }
+  const next = { ...first, to: dest }
+  const current = {
+    ...plan,
+    dest,
+    fee: gas,
+    assets: [gas, first.from, dest],
+    sendGas: 10000n,
+    steps: [top, next],
+  }
+  grant.route = { ...current, steps: [{ ...top, input: 10000n }, next] }
+  const last = {
+    ...previous,
+    kind: 'gas',
+    credit: {
+      ...previous.credit,
+      asset: JSON.stringify(['Ethereum', '', 'own']),
+    },
+  }
+  const before = { ...pending, history: [last] }
+  expect(matchesRoute(grant, before, current)).toBe(true)
+  expect(
+    matchesRoute(grant, before, {
+      ...current,
+      steps: [top, { ...next, input: next.input + 1n }],
+    })
+  ).toBe(false)
+  const correction = correctionFor(grant, before, current)
+  const after = {
+    ...pending,
+    history: [last, { ...last, correction, cost: 0.002 }],
+  }
+  expect(matchesRoute(grant, after, { ...current, steps: [next] })).toBe(true)
+  expect(matchesRoute(grant, after, { ...current, steps: [] })).toBe(false)
+})
+
+it('replans the BNB incident with the real planner, keeping the original invoice for either gas balance', async () => {
+  const gas = {
+    ...fee,
+    decimals: 18,
+    ticker: 'BNB',
+    balance: 99837764037644n,
+    price: 600,
+  }
+  const source = {
+    ...gas,
+    chain: 'Ethereum',
+    ticker: 'ETH',
+    balance: 10n ** 18n,
+    gas: 1000000000000n,
+    price: 1000,
+    priceProviderId: 'ethereum',
+  }
+  const dest = { ...token, ticker: 'USDT', balance: 10000n }
+  const goal = {
+    ...entry.goal,
+    bps: 50,
+    excluded: [],
+    asset: key(dest),
+    value: '100',
+  }
+  const step = {
+    kind: 'gas',
+    from: source,
+    to: gas,
+    provider: 'LiFi',
+    input: 63000000000000n,
+    output: 103618336222949n,
+    quote: { recipient: 'own' },
+  }
+  const original = {
+    ...route,
+    fee: gas,
+    dest,
+    assets: [gas, dest, source],
+    sendGas: 100000000000000n,
+    steps: [step],
+  }
+  const grant = authorize('fixture', goal, original, prefs)
+  const unit = a => ({ ...a, asset: key(a) })
+  const settled = settle(
+    {
+      kind: 'gas',
+      provider: 'LiFi',
+      from: unit(source),
+      gas: unit(source),
+      input: String(step.input),
+      credit: { ...unit(gas), before: '0', expected: String(step.output) },
+      hashes: ['source'],
+    },
+    [
+      {
+        status: 'success',
+        receipt: { feeTicker: 'ETH', feeDecimals: 18, feeAmount: source.gas },
+      },
+    ],
+    gas.balance,
+    true
+  )
+  const pending = { ...entry, goal, history: [settled] }
+  prices.mockResolvedValue({ ethereum: 1000, bnb: 600 })
+  for (const sendGas of [95000000000000n, original.sendGas]) {
+    const [next] = await planPayment({
+      ...original,
+      target: dest,
+      sendGas,
+      bps: 50,
+      signal: new AbortController().signal,
+      quote: async (from, to, input) => ({
+        output: (input * 165n) / 100n,
+        provider: 'LiFi',
+        quote: {
+          recipient: to.address,
+          requestedAmount: input,
+          expiresAt: Date.now() + 30000,
+        },
+      }),
+    })
+    const plan = { ...original, sendGas, steps: next.steps }
+    expect(plan.steps.length).toBe(sendGas > gas.balance ? 1 : 0)
+    const correction = correctionFor(grant, pending, plan)
+    expect(!!correction).toBe(sendGas > gas.balance)
+    if (correction) expect(correction.inputUsd).toBeCloseTo(0.05)
+    expect(
+      await checkBudget(
+        grant,
+        { ...pending, leg: { correction } },
+        plan,
+        payload,
+        correction ? source.gas : sendGas
+      )
+    ).toBe(true)
   }
 })

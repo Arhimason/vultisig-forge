@@ -326,10 +326,10 @@ index 1d3ffd6..edd6555 100644
        />
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
 new file mode 100644
-index 0000000..ffccfab
+index 0000000..d2d7c03
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/Magic.tsx
-@@ -0,0 +1,1008 @@
+@@ -0,0 +1,1034 @@
 +import { useTransactionRecordsQuery } from '@core/ui/storage/transactionHistory'
 +import { Button } from '@lib/ui/buttons/Button'
 +import { borderRadius } from '@lib/ui/css/borderRadius'
@@ -417,13 +417,23 @@ index 0000000..ffccfab
 +  const [busy, setBusy] = useState(false)
 +  const [count, setCount] = useState(0)
 +  const [error, setError] = useState('')
++  const [pause, setPause] = useState<{
++    id: string
++    reason:
++      | 'sourceWait'
++      | 'creditWait'
++      | 'bridgeWait'
++      | 'shortWait'
++      | 'unknownWait'
++  }>()
 +  const [confirm, setConfirm] = useState(false)
 +  const controller = useRef<AbortController | null>(null)
 +  const amount = target ? parseAmount(goal.value, target.decimals) : 0n
 +  const address = goal.address.trim()
 +  const plan = result?.plans[selected]
 +  const next = plan?.steps[0]
-+  const waiting = pending?.phase === 'waiting' && !error
++  const reason = pause && pause.id === pending?.id ? pause.reason : undefined
++  const waiting = pending?.phase === 'waiting' && !error && !reason
 +  const credit = pending?.leg?.credit
 +  const creditCoin = coins.find(a => key(a) === credit?.asset)
 +  useEffect(() => {
@@ -667,12 +677,17 @@ index 0000000..ffccfab
 +    void run(entry)
 +  })
 +  useEffect(() => {
-+    if (!pending || pending.phase !== 'waiting' || !pending.leg) return
++    if (!pending || pending.phase !== 'waiting' || !pending.leg || reason)
++      return
 +    const task = new AbortController()
 +    const { leg } = pending
 +    void track(leg, creditCoin, task.signal)
 +      .then(async settled => {
 +        if (!settled || task.signal.aborted) return
++        if (typeof settled === 'string' && settled !== 'failed') {
++          setPause({ id: pending.id, reason: settled })
++          return
++        }
 +        const entry: Pending =
 +          settled === 'failed'
 +            ? { ...pending, id: crypto.randomUUID(), phase: 'failed' }
@@ -692,7 +707,7 @@ index 0000000..ffccfab
 +        if (!task.signal.aborted) setError(c.session)
 +      })
 +    return () => task.abort()
-+  }, [pending, creditCoin, c.session, scope])
++  }, [pending, creditCoin, c.session, scope, reason])
 +
 +  if (review)
 +    return (
@@ -858,6 +873,17 @@ index 0000000..ffccfab
 +                        {credit ? c.wait : c.waitSend}
 +                      </small>
 +                    </header>
++                  )}
++                  {reason && (
++                    <>
++                      <p role="status">{c[reason]}</p>
++                      <Button
++                        kind="secondary"
++                        onClick={() => setPause(undefined)}
++                      >
++                        {c.checkAgain}
++                      </Button>
++                    </>
 +                  )}
 +                  {pending.phase !== 'waiting' && (
 +                    <p role="status">
@@ -1340,10 +1366,10 @@ index 0000000..ffccfab
 +`
 diff --git a/core/ui/vault/swap/magic/Receipt.tsx b/core/ui/vault/swap/magic/Receipt.tsx
 new file mode 100644
-index 0000000..e745224
+index 0000000..1ceae01
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/Receipt.tsx
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,106 @@
 +import { CircleCheckIcon } from '@lib/ui/icons/CircleCheckIcon'
 +
 +import { useMagicCopy } from './copy'
@@ -1410,6 +1436,20 @@ index 0000000..e745224
 +              {s.credit && s.received && (
 +                <span>→ {amount(s.credit, s.received)}</span>
 +              )}
++              {s.credit &&
++                s.received &&
++                BigInt(s.received) < BigInt(s.credit.expected) && (
++                  <small>
++                    {c.less} ·{' '}
++                    {Number(
++                      (
++                        100 -
++                        (Number(s.received) / Number(s.credit.expected)) * 100
++                      ).toFixed(2)
++                    )}
++                    %
++                  </small>
++                )}
 +              <details>
 +                <summary>{c.more}</summary>
 +                <p>
@@ -1646,10 +1686,10 @@ index 0000000..614672b
 +}
 diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
 new file mode 100644
-index 0000000..3c46c88
+index 0000000..f477ed0
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/copy.ts
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,171 @@
 +import { useTranslation } from 'react-i18next'
 +
 +const en = {
@@ -1701,9 +1741,19 @@ index 0000000..3c46c88
 +  method:
 +    'USD estimate based on network receipts (≈ for a signing estimate) and the difference between input and observed output at step prices. Percentage of payment or initial shortfall. Other deposits can affect this estimate.',
 +  unavailable: 'Price or receipt missing. No reliable total.',
-+  failed: 'Transaction failed or expired. Route stopped.',
++  failed: 'Route stopped. Check the transaction and any refund in history.',
 +  paused: 'Route paused before signing.',
 +  newTask: 'New route',
++  less: 'Below quote',
++  sourceWait:
++    'Still waiting for the network. Check the same transaction again before doing anything else.',
++  creditWait: 'Incoming funds are not visible yet. Do not repeat the swap.',
++  bridgeWait: 'Bridge payout not confirmed. Do not repeat the swap.',
++  shortWait:
++    'Less arrived than quoted. Payout not verified. Do not repeat the swap.',
++  unknownWait:
++    'Cannot track this transaction. Check the transaction history before clearing.',
++  checkAgain: 'Check transaction again',
 +  waitSend: 'Checking network confirmation…',
 +  wait: 'Checking network confirmation and incoming funds…',
 +  sent: 'Signing was interrupted. Check history before resetting. No automatic retry.',
@@ -1774,9 +1824,20 @@ index 0000000..3c46c88
 +  method:
 +    'Оценка в USD включает комиссии сети по квитанциям (≈ для оценки при подписи) и разницу стоимости входа и поступления по ценам на момент расчёта шага. Процент от суммы платежа или исходного дефицита. Посторонние поступления могут исказить оценку.',
 +  unavailable: 'Не хватает цены или квитанции для точного расчёта.',
-+  failed: 'Транзакция отклонена или истёк срок действия. Маршрут остановлен.',
++  failed:
++    'Маршрут остановлен. Проверьте операцию и возможный возврат в истории.',
 +  paused: 'Маршрут приостановлен перед подписью.',
 +  newTask: 'Новый маршрут',
++  less: 'Меньше котировки',
++  sourceWait:
++    'Сеть ещё не подтвердила операцию. Проверьте её ещё раз перед продолжением.',
++  creditWait: 'Поступление пока не видно. Не повторяйте обмен.',
++  bridgeWait: 'Мост ещё не подтвердил зачисление. Не повторяйте обмен.',
++  shortWait:
++    'Получено меньше котировки. Завершение не подтверждено. Не повторяйте обмен.',
++  unknownWait:
++    'Не удалось отследить операцию. Проверьте историю перед сбросом.',
++  checkAgain: 'Проверить операцию ещё раз',
 +  waitSend: 'Жду подтверждения сети…',
 +  wait: 'Проверяю подтверждение сети и поступление средств…',
 +  sent: 'Подпись прервалась. Проверьте историю перед сбросом. Автоматического повтора не будет.',
@@ -2708,10 +2769,10 @@ index 0000000..660c183
 +}
 diff --git a/core/ui/vault/swap/magic/session.ts b/core/ui/vault/swap/magic/session.ts
 new file mode 100644
-index 0000000..85439ba
+index 0000000..2d958e6
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/session.ts
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,148 @@
 +import type { Chain } from '@vultisig/core-chain/Chain'
 +import type { TxStatusResult } from '@vultisig/core-chain/tx/status/resolver'
 +export type Goal = {
@@ -2746,6 +2807,8 @@ index 0000000..85439ba
 +export type Settled = Leg & {
 +  fee: string | null
 +  received?: string
++  payoutConfirmed?: boolean
++  shortfallUsd?: number
 +  balanceAfter?: string
 +  estimatedFee: boolean
 +  cost: number | null
@@ -2789,7 +2852,8 @@ index 0000000..85439ba
 +export function settle(
 +  leg: Leg,
 +  results: TxStatusResult[],
-+  balance?: bigint
++  balance?: bigint,
++  payoutConfirmed = false
 +): Settled | 'failed' | undefined {
 +  if (!leg.hashes.length || results.length !== leg.hashes.length) return
 +  if (results.some(r => r.status === 'error' || r.status === 'expired'))
@@ -2815,8 +2879,13 @@ index 0000000..85439ba
 +    // Receiving the source chain's gas coin already nets out the fee.
 +    const gross =
 +      balance + (credit.asset === gas.asset ? (receiptFee ?? 0n) : 0n)
-+    if (!hasCredit(credit, gross)) return
 +    received = gross - BigInt(credit.before)
++    if (
++      received <= 0n ||
++      (!hasCredit(credit, gross) &&
++        (!payoutConfirmed || balance <= BigInt(credit.before)))
++    )
++      return
 +    if (cost !== null && from.price > 0 && credit.price > 0) {
 +      if (credit.asset === gas.asset && receiptFee === null) cost = 0
 +      cost += value(from, BigInt(leg.input)) - value(credit, received)
@@ -2826,6 +2895,14 @@ index 0000000..85439ba
 +    ...leg,
 +    fee: fee === null ? null : String(fee),
 +    received: received?.toString(),
++    payoutConfirmed,
++    shortfallUsd:
++      credit &&
++      received &&
++      received < BigInt(credit.expected) &&
++      credit.price > 0
++        ? value(credit, BigInt(credit.expected) - received)
++        : undefined,
 +    balanceAfter: balance?.toString(),
 +    estimatedFee: receiptFee === null,
 +    cost,
@@ -2846,14 +2923,15 @@ index 0000000..85439ba
 +}
 diff --git a/core/ui/vault/swap/magic/track.ts b/core/ui/vault/swap/magic/track.ts
 new file mode 100644
-index 0000000..f257a9c
+index 0000000..9ac6329
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/track.ts
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,100 @@
 +import { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +import { getTxStatus } from '@vultisig/core-chain/tx/status'
 +
 +import { unknownTxHash } from '../../../chain/tx/unknownTxHash'
++import { payout } from './arrival'
 +import { deadline, readBalance } from './portfolio'
 +import { Leg, settle } from './session'
 +
@@ -2867,11 +2945,13 @@ index 0000000..f257a9c
 +    !leg.hashes.length ||
 +    (leg.credit && !coin)
 +  )
-+    throw new Error('unknown')
++    return 'unknownWait' as const
 +  const statuses: Awaited<ReturnType<typeof getTxStatus>>[] = leg.hashes.map(
 +    () => ({ status: 'pending' })
 +  )
 +  const start = Date.now()
++  let nextCheck = 0
++  let inFlight = false
 +  while (!signal.aborted) {
 +    const balance = await Promise.all([
 +      coin
@@ -2896,7 +2976,51 @@ index 0000000..f257a9c
 +    ])
 +    signal.throwIfAborted()
 +    const done = settle(leg, statuses, balance[0])
-+    if (done) return done
++    if (done === 'failed') return done
++    const confirmed = statuses.every(r => r.status === 'success')
++    if (
++      done &&
++      !inFlight &&
++      (!leg.credit || BigInt(done.received ?? 0) >= BigInt(leg.credit.expected))
++    )
++      return done
++    const short =
++      leg.credit &&
++      balance[0] !== undefined &&
++      balance[0] > BigInt(leg.credit.before)
++    if (
++      coin &&
++      confirmed &&
++      Date.now() >= nextCheck &&
++      (short || done || Date.now() - start >= 10000)
++    ) {
++      const result = await deadline(
++        payout(leg, coin, AbortSignal.any([signal, AbortSignal.timeout(6000)])),
++        6500
++      ).catch(() => undefined)
++      nextCheck = Date.now() + 10000
++      signal.throwIfAborted()
++      if (result === 'failed') return 'failed' as const
++      if (result === 'pending') inFlight = true
++      if (result === 'confirmed') {
++        // The first read may predate the destination transaction.
++        const fresh = await deadline(readBalance(coin), 5500).catch(
++          () => undefined
++        )
++        signal.throwIfAborted()
++        const verified = settle(leg, statuses, fresh, true)
++        if (verified) return verified
++        inFlight = true
++      }
++    }
++    if (done && !inFlight) return done
++    if (Date.now() - start >= 300000) {
++      if (!confirmed) return 'sourceWait' as const
++      if (short) return 'shortWait' as const
++      return leg.credit?.chain !== leg.from.chain
++        ? ('bridgeWait' as const)
++        : ('creditWait' as const)
++    }
 +    await new Promise(resolve =>
 +      setTimeout(resolve, Date.now() - start < 120000 ? 2000 : 5000)
 +    )
@@ -3155,4 +3279,101 @@ index 0000000..2f7ff59
 +      <small>{c.gasHint}</small>
 +    </details>
 +  )
++}
+diff --git a/core/ui/vault/swap/magic/arrival.ts b/core/ui/vault/swap/magic/arrival.ts
+new file mode 100644
+index 0000000..d7a20fa
+--- /dev/null
++++ b/core/ui/vault/swap/magic/arrival.ts
+@@ -0,0 +1,91 @@
++import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
++import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
++import { getSwapKitConfig } from '@vultisig/core-chain/swap/general/swapkit/config'
++import { swapKitTrackerChainIds } from '@vultisig/core-chain/swap/general/swapkit/getSwapKitTrackerUrl'
++import { getSwapArrivalStatus } from '@vultisig/core-chain/swap/utils/getSwapArrivalStatus'
++import { getTxStatus } from '@vultisig/core-chain/tx/status'
++
++import type { Leg } from './session'
++
++const chainIds: Partial<Record<Leg['from']['chain'], string>> =
++  swapKitTrackerChainIds
++const providers = new Map<string, 'li.fi' | 'thorchain' | 'mayachain'>([
++  ['LiFi', 'li.fi'],
++  ['THORChain', 'thorchain'],
++  ['MayaChain', 'mayachain'],
++])
++
++// The final hash follows any allowance transactions. A source deposit by
++// itself says nothing about a bridge payout, even on a same-chain route.
++export async function payout(leg: Leg, coin: AccountCoin, signal: AbortSignal) {
++  const { credit, provider, from } = leg
++  const txHash = leg.hashes[leg.hashes.length - 1]
++  if (!credit || !provider || !txHash) return
++  const local = from.chain === credit.chain
++  if (local && ['1inch', 'KyberSwap', 'Jupiter'].includes(provider))
++    return 'confirmed'
++  const api = providers.get(provider)
++  let hash: string | undefined
++  if (api) {
++    const result = await getSwapArrivalStatus({ provider: api, txHash, signal })
++    if (
++      result.status === 'refunded' ||
++      result.status === 'partial' ||
++      result.status === 'error'
++    )
++      return 'failed'
++    if (result.status !== 'success') return 'pending'
++    hash = result.destinationTxHash
++  } else if (provider === 'SwapKit') {
++    const chainId = chainIds[from.chain]
++    const destination = chainIds[credit.chain]
++    if (!chainId || !destination) return
++    const response = await fetch(getSwapKitConfig().baseUrl + '/track', {
++      method: 'POST',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify({ chainId, hash: txHash }),
++      signal,
++    })
++    if (response.status !== 200) return
++    const data = await response.json()
++    const last = Array.isArray(data?.legs) && data.legs[data.legs.length - 1]
++    if (data?.hash !== txHash || data.chainId !== chainId) return
++    if (data.status === 'refunded' || data.status === 'failed') return 'failed'
++    const { address, id, ticker } = coin
++    const asset = id ? ticker + '-' + id : ticker
++    const out = data?.toAsset
++    if (
++      typeof out !== 'string' ||
++      !out.endsWith('.' + asset) ||
++      last?.toAsset !== out
++    )
++      return 'pending'
++    const sameAddress = (a: unknown) =>
++      typeof a === 'string' &&
++      (isChainOfKind(credit.chain, 'evm')
++        ? a.toLowerCase() === address.toLowerCase()
++        : a === address)
++    if (
++      data.status !== 'completed' ||
++      data.trackingStatus !== 'completed' ||
++      !sameAddress(data.toAddress) ||
++      last?.chainId !== destination ||
++      last.status !== 'completed' ||
++      last.type === 'refund' ||
++      !sameAddress(last.toAddress) ||
++      typeof last.hash !== 'string'
++    )
++      return 'pending'
++    hash = last.hash
++  } else return
++  if (
++    !hash ||
++    !/^[a-zA-Z0-9_=-]{1,256}$/.test(hash) ||
++    (!local && hash === txHash)
++  )
++    return 'pending'
++  if (local && hash === txHash) return 'confirmed'
++  signal.throwIfAborted()
++  const dest = await getTxStatus({ chain: credit.chain, hash })
++  return dest.status === 'success' ? 'confirmed' : 'pending'
 +}

@@ -404,10 +404,10 @@ index 6d727c8..da3b445 100644
  })
 diff --git a/core/ui/forgeDiagnostics.ts b/core/ui/forgeDiagnostics.ts
 new file mode 100644
-index 0000000..abc42ff
+index 0000000..e6f0abe
 --- /dev/null
 +++ b/core/ui/forgeDiagnostics.ts
-@@ -0,0 +1,234 @@
+@@ -0,0 +1,241 @@
 +import { Chain } from '@vultisig/core-chain/Chain'
 +
 +const key = 'forgeDiagnostics'
@@ -434,6 +434,7 @@ index 0000000..abc42ff
 +  'magic.recheck',
 +  'magic.presign',
 +  'magic.session',
++  'magic.correction',
 +  'rive.webgl2',
 +  'rive.canvas',
 +] as const
@@ -457,6 +458,12 @@ index 0000000..abc42ff
 +  'failed',
 +  'retryable',
 +  'waiting',
++  'sourceWait',
++  'bridgeWait',
++  'creditWait',
++  'unknownWait',
++  'shortWait',
++  'shortfall',
 +  'shown',
 +  'ambiguous',
 +  'filtered',
@@ -706,7 +713,7 @@ index e9ace34..36031c2 100644
    }, [auto, scanResult, scanError, keysignPayloadQuery.error])
    // "Continue anyway" waives the verdict for the payload it was given for, and
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index 03eae9f..4bc8508 100644
+index 03f5ec8..9eb6c02 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
 @@ -19,6 +19,11 @@ import styled, { keyframes } from 'styled-components'
@@ -721,7 +728,7 @@ index 03eae9f..4bc8508 100644
  import { getSendFeeEstimateWithTronMemo } from '../../../mpc/keysign/fee/tronMemoFee'
  import { useCoreViewState } from '../../../navigation/hooks/useCoreViewState'
  import { usePasscode } from '../../../passcodeEncryption/state/passcode'
-@@ -146,12 +151,16 @@ export function Magic() {
+@@ -158,12 +163,16 @@ export function Magic() {
        .then(entry => {
          if (!active) return
          if (entry) {
@@ -739,7 +746,7 @@ index 03eae9f..4bc8508 100644
      return () => {
        active = false
        controller.current?.abort()
-@@ -161,6 +170,7 @@ export function Magic() {
+@@ -173,6 +182,7 @@ export function Magic() {
    const touched = useRef(false)
    const auto = useRef(false)
    const scan = useEffectEvent(async (signal: AbortSignal) => {
@@ -747,7 +754,7 @@ index 03eae9f..4bc8508 100644
      const invoice = await deadline(scanInvoice(coins, magicSource), 4500)
      if (!invoice || signal.aborted || touched.current) return
      const coin = coins.find(a => key(a) === invoice.asset)
-@@ -173,15 +183,21 @@ export function Magic() {
+@@ -185,15 +195,21 @@ export function Magic() {
          walletCore,
          t,
        })
@@ -771,7 +778,7 @@ index 03eae9f..4bc8508 100644
      return () => task.abort()
    }, [loaded, pending, goal.source, scope])
    const calculate = useEffectEvent(() => void run())
-@@ -233,6 +249,15 @@ export function Magic() {
+@@ -245,6 +261,15 @@ export function Magic() {
    }
    async function run(resume?: Pending, deep = goal.deep) {
      if (!target || !amount || busy) return
@@ -787,7 +794,7 @@ index 03eae9f..4bc8508 100644
      if (!resume) setOptIn(v => (v === false ? false : undefined))
      const task = new AbortController()
      controller.current = task
-@@ -254,33 +279,42 @@ export function Magic() {
+@@ -266,33 +291,42 @@ export function Magic() {
            t,
          })
          if (same || invalid) {
@@ -851,7 +858,7 @@ index 03eae9f..4bc8508 100644
        if (task.signal.aborted) return
        if (!resume) {
          setResult(value)
-@@ -312,15 +346,25 @@ export function Magic() {
+@@ -324,15 +358,25 @@ export function Magic() {
    }
  
    async function checkInvoice(signal?: AbortSignal) {
@@ -877,7 +884,7 @@ index 03eae9f..4bc8508 100644
      if (valid === true) return true
      revoke()
      setOptIn(false)
-@@ -354,6 +398,11 @@ export function Magic() {
+@@ -366,6 +410,11 @@ export function Magic() {
      if (step) {
        if (!hasCurrentQuotes(steps) || history.length >= 12) {
          setResult(undefined)
@@ -889,7 +896,7 @@ index 03eae9f..4bc8508 100644
          setError(c.changed)
          return
        }
-@@ -375,6 +424,7 @@ export function Magic() {
+@@ -387,6 +436,7 @@ export function Magic() {
        )
        const message = Object.values(errors).find(Boolean)
        if (message) {
@@ -897,17 +904,30 @@ index 03eae9f..4bc8508 100644
          setError(message)
          return
        }
-@@ -406,6 +456,7 @@ export function Magic() {
+@@ -424,16 +474,20 @@ export function Magic() {
      task.signal.throwIfAborted()
      await save(prev, entry)
      if (task.signal.aborted) return
 +    record('review', from.chain, 'waiting')
-     const permit = grant.current
-     const current = { ...value, steps, amount }
      if (
-@@ -438,16 +489,28 @@ export function Magic() {
-           )
-             return false
+       !permit ||
+       permit.scope !== scope ||
+       !matchesRoute(permit, entry, current) ||
+       !eligible(current, permit.prefs)
+     ) {
++      if (history[history.length - 1]?.shortfallUsd)
++        record('magic.correction', from.chain, 'manual')
+       revoke()
+       setReview({ entry, steps, from })
+       return
+     }
++    if (leg.correction) record('magic.correction', from.chain, 'automatic')
+     const { signal } = permit.controller
+     setReview({
+       entry,
+@@ -468,17 +522,30 @@ export function Magic() {
+               return false
+           }
            if (scanEnabled) {
 -            const input = await deadline(
 -              getBlockaidTxValidationInput({ payload: p, walletCore })
@@ -932,17 +952,20 @@ index 03eae9f..4bc8508 100644
 -              return false
 +            if (result) return false
            }
--          return deadline(checkBudget(permit, entry, current, p, estimate))
+-          return deadline(
+-            checkBudget(permit, entry, current, p, estimate, capture)
 +          return observeTask(
 +            'budget',
 +            from.chain,
-+            () => deadline(checkBudget(permit, entry, current, p, estimate)),
++            () =>
++              deadline(
++                checkBudget(permit, entry, current, p, estimate, capture)
++              ),
 +            ok => (ok ? 'ok' : 'stopped')
-+          )
+           )
          },
        },
-     })
-@@ -455,6 +518,7 @@ export function Magic() {
+@@ -487,6 +554,7 @@ export function Magic() {
    async function proceed() {
      if (!target || !plan || !result || busy) return
      revoke()
@@ -950,7 +973,7 @@ index 03eae9f..4bc8508 100644
      if (automatic && route && prefs)
        grant.current = authorize(scope, goal, route, prefs)
      const task = new AbortController()
-@@ -476,12 +540,15 @@ export function Magic() {
+@@ -508,12 +576,15 @@ export function Magic() {
        )
        if (task.signal.aborted) return
        if (stale.some(Boolean)) {
@@ -967,16 +990,32 @@ index 03eae9f..4bc8508 100644
        if (!task.signal.aborted) setError(c.error)
      } finally {
        setBusy(false)
-@@ -496,9 +563,19 @@ export function Magic() {
-     if (!pending || pending.phase !== 'waiting' || !pending.leg) return
+@@ -529,14 +600,35 @@ export function Magic() {
+       return
      const task = new AbortController()
      const { leg } = pending
 +    const started = Date.now()
      void track(leg, creditCoin, task.signal)
        .then(async settled => {
          if (!settled || task.signal.aborted) return
+         if (typeof settled === 'string' && settled !== 'failed') {
+           revoke()
++          record(
++            'confirmation',
++            leg.credit?.chain ?? leg.from.chain,
++            settled,
++            started
++          )
+           setPause({ id: pending.id, reason: settled })
+           return
+         }
 +        if (leg.credit && settled !== 'failed')
-+          record('credit', leg.credit.chain, 'ok', started)
++          record(
++            'credit',
++            leg.credit.chain,
++            settled.shortfallUsd ? 'shortfall' : 'ok',
++            started
++          )
 +        else
 +          record(
 +            'confirmation',
@@ -987,7 +1026,7 @@ index 03eae9f..4bc8508 100644
          const entry: Pending =
            settled === 'failed'
              ? { ...pending, id: crypto.randomUUID(), phase: 'failed' }
-@@ -514,7 +591,9 @@ export function Magic() {
+@@ -552,7 +644,9 @@ export function Magic() {
          update(entry)
          if (entry.phase === 'replan') resume(entry)
        })
@@ -999,7 +1038,7 @@ index 03eae9f..4bc8508 100644
        })
      return () => task.abort()
 diff --git a/core/ui/vault/swap/magic/Review.tsx b/core/ui/vault/swap/magic/Review.tsx
-index fbdb77b..9a6da8f 100644
+index 895b53c..43c2d02 100644
 --- a/core/ui/vault/swap/magic/Review.tsx
 +++ b/core/ui/vault/swap/magic/Review.tsx
 @@ -9,6 +9,7 @@ import { getRecordUnionValue } from '@vultisig/lib-utils/record/union/getRecordU
@@ -1010,7 +1049,7 @@ index fbdb77b..9a6da8f 100644
  import { KeysignActionProvider } from '../../../mpc/keysign/action/KeysignActionProvider'
  import { KeysignMutationListenerProvider } from '../../../mpc/keysign/action/state/keysignMutationListener'
  import { getKeysignFeeAmount } from '../../../mpc/keysign/fee/tronMemoFee'
-@@ -195,7 +196,14 @@ function Sign({
+@@ -207,7 +208,14 @@ function Sign({
        if (automatic?.signal.aborted) throw Error()
        setLocked(signing)
      }
@@ -1026,7 +1065,7 @@ index fbdb77b..9a6da8f 100644
    }, [
      entry,
      keysignPayload,
-@@ -215,6 +223,10 @@ function Sign({
+@@ -227,6 +235,10 @@ function Sign({
    return (
      <KeysignMutationListenerProvider
        value={{
@@ -1390,7 +1429,7 @@ index b4c3130..eb34b5c 100644
      signal?.throwIfAborted()
      if (performance.now() - start >= 3000) throw error
 diff --git a/core/ui/vault/swap/magic/track.ts b/core/ui/vault/swap/magic/track.ts
-index f257a9c..3e780cc 100644
+index 9ac6329..26d92b3 100644
 --- a/core/ui/vault/swap/magic/track.ts
 +++ b/core/ui/vault/swap/magic/track.ts
 @@ -2,6 +2,7 @@ import { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
@@ -1398,10 +1437,10 @@ index f257a9c..3e780cc 100644
  
  import { unknownTxHash } from '../../../chain/tx/unknownTxHash'
 +import { observed } from '../../../forgeDiagnostics'
+ import { payout } from './arrival'
  import { deadline, readBalance } from './portfolio'
  import { Leg, settle } from './session'
- 
-@@ -23,19 +24,23 @@ export async function track(
+@@ -26,19 +27,23 @@ export async function track(
    while (!signal.aborted) {
      const balance = await Promise.all([
        coin

@@ -57,6 +57,8 @@ On Solana, Magic keeps one wallet minimum and estimates each swap from its instr
 
 The cost shown for a gas top-up includes the estimated exchange loss and the source network fee. If that cost reaches both 25% of the swap input and $0.01, Magic warns you and requires manual review. Check another funding source or recalculate before committing.
 
+**If less arrives than quoted**, Magic checks the source transaction and the balance increase. Below 99%, Magic also needs a confirmed payout. For supported bridges it checks the provider and destination transaction. If the outcome is unclear after five minutes, automatic signing stops. **Check transaction again** checks the saved hashes. It cannot resend a payment or restart automatic signing.
+
 Magic handles one active route per vault. If you close it, reopen Magic to resume tracking transactions with a saved hash. If signing was interrupted, check the transaction history before starting over. Clearing a route leaves submitted transactions in place.
 
 ### Auto Fast Sign
@@ -68,7 +70,11 @@ For eligible Fast Vault payments, **Sign and pay** authorizes the swaps and fina
 | Up to and including $100 | On |
 | Above $100 | Off, with the option to enable it for this payment |
 
-The threshold controls the checkbox. You can change it in quick settings or disable Auto Fast Sign entirely. Magic also checks prices and allows estimated swap costs and fees of up to 3% of the payment plus $1. Actual costs can vary.
+The threshold controls the checkbox. You can change it in quick settings or disable Auto Fast Sign entirely. Magic shows the expected cost separately from the automatic signing limit of 3% of the payment plus $1. The unused allowance stays in your wallet. Actual costs can vary.
+
+**Automatic top-ups** in quick settings controls how many extra swaps you allow for a confirmed shortfall in gas or payment tokens. The default is two per payment. Choose one for a single attempt or zero to require manual approval. Check the allowance shown before choosing **Sign and pay**. The amount and recipient of the final payment stay fixed.
+
+All extra swaps together may exchange up to $0.50, with up to $0.05 in estimated additional losses and fees within the original cost limit. A payout below 99% also counts against that loss allowance. Each extra swap must use the same asset pair and provider, have its own gas already available and cover the outstanding shortfall with the selected buffer. A consecutive attempt requires a smaller shortfall. If the revised route exceeds your permission, review the new costs before signing manually.
 
 During automatic signing, **Remember password for 6 hours** is checked by default. The saved password works across the entire Fast Vault, including actions outside Magic. Permission to sign automatically only lasts for the open route.
 
@@ -105,6 +111,9 @@ To compare two Magic attempts, clear the log, reload the payment page and try ag
 | `magic.asset expired` | The panel request was over 30 seconds old. Click the payment button again. |
 | `magic.invoice asset-unavailable` | Check that the network and token are enabled. Magic could not select a unique supported asset. |
 | `magic.invoice network-unclear` | The payment network could not be confirmed. |
+| `credit shortfall` | The credited amount was below the quote. See Route details for the difference. |
+| `confirmation sourceWait`, `bridgeWait`, `creditWait`, `shortWait` or `unknownWait` | Tracking paused pending network confirmation, a bridge payout, a balance increase, verification of a short payout or missing tracking data. |
+| `magic.correction automatic` or `manual` | A top-up entered automatic review or a shortfall requires manual review. Signing and broadcast are tracked separately. |
 | `magic.search automatic` | A detected invoice started route comparison. Signing is a separate step. |
 | `quote amount-too-small` | The amount was below a provider minimum. Magic may still find another size. |
 | `quote providers-failed` | No provider returned a usable quote for this attempt. |

@@ -617,6 +617,54 @@ try {
   console.log(
     'Magic wallet picker, buffered swap, automatic payment review and collapsed cost receipt OK'
   )
+  // Resume a second synthetic source transaction. The first five minutes
+  // must never trigger another swap. Checking again only reads the saved hash.
+  receiptReady = false
+  await worker.evaluate(
+    ({ key, entry }) => chrome.storage.session.set({ [key]: entry }),
+    {
+      key: scope,
+      entry: {
+        ...trade,
+        id: 'less-than-quoted',
+        phase: 'waiting',
+        leg: {
+          ...trade.leg,
+          provider: '1inch',
+          hashes: ['0x' + '3'.repeat(64)],
+          credit: { ...trade.leg.credit, expected: '104300000' },
+        },
+      },
+    }
+  )
+  await at(100)
+  await reloadMagic()
+  await waiting.waitFor()
+  await at(410)
+  const again = magic.getByText('Check transaction again')
+  await again.waitFor()
+  const saved = async () =>
+    worker.evaluate(async k => (await chrome.storage.session.get(k))[k], scope)
+  assert.equal((await saved()).phase, 'waiting')
+  assert.equal((await saved()).leg.hashes[0], '0x' + '3'.repeat(64))
+  receiptReady = true
+  await again.click()
+  await page.getByText('Review next step').waitFor()
+  const recovered = await saved()
+  assert.equal(recovered.history[0].received, '100500000')
+  assert.equal(recovered.history[0].payoutConfirmed, true)
+  assert.equal(recovered.leg.kind, 'send')
+  assert.equal(recovered.leg.input, '100000000')
+  assert.equal(recovered.goal.address, recipient)
+  await page.getByText(/Route details/).click()
+  await page.getByText(/Below quote/).waitFor()
+  await page.getByText('Cancel', { exact: true }).click()
+  await magic.getByText('Clear this task').click()
+  await magic.getByText('Clear this task ?').click()
+  await page.clock.setFixedTime(new Date())
+  console.log(
+    'Delayed confirmation, same-hash retry and short payout review OK'
+  )
   await page.getByRole('tab', { name: /Market/i }).click()
   await page.getByTestId('advanced-swap-settings').click()
   for (const label of [
@@ -684,6 +732,18 @@ try {
   })
   await home()
   await page.getByTestId('settings-button').click()
+  const corrections = page.getByLabel('Magic top-ups')
+  assert.equal(await corrections.inputValue(), '2')
+  for (const count of [0, 1, 2]) {
+    await corrections.fill(String(count))
+    await corrections.press('Enter')
+    await page.waitForFunction(
+      async n =>
+        (await chrome.storage.local.get('magicCorrections'))
+          .magicCorrections === n,
+      count
+    )
+  }
   const limit = page.getByLabel('Magic USD')
   assert.equal(await limit.inputValue(), '100')
   await limit.fill('50')
@@ -695,6 +755,23 @@ try {
   await shortcut.click()
   await magic.locator('textarea').fill(recipient)
   const automatic = magic.locator('#magic-auto-sign')
+  await magic.getByTestId('coin-selector-trigger').click()
+  await page.getByTestId('coin-option-USDC').click()
+  await magic.getByPlaceholder('0.00').fill('110')
+  await compare.click()
+  await automatic.check()
+  const consent = magic.getByText(/Allow extra swaps for shortfalls/)
+  await consent.waitFor()
+  assert.match(await consent.innerText(), /up to 2.*\$0\.50.*\$0\.05/)
+  await worker.evaluate(() => chrome.storage.local.set({ magicCorrections: 0 }))
+  await consent.waitFor({ state: 'hidden' })
+  assert.equal(await automatic.isChecked(), true)
+  await worker.evaluate(() => chrome.storage.local.set({ magicCorrections: 2 }))
+  await consent.waitFor()
+  console.log('Top-up consent, shared caps and live opt-out OK')
+  await home()
+  await shortcut.click()
+  await magic.locator('textarea').fill(recipient)
   await magic.getByPlaceholder('0.00').fill('0.051')
   await compare.click()
   await automatic.waitFor()
@@ -706,6 +783,8 @@ try {
   await compare.click()
   await automatic.waitFor()
   assert.equal(await automatic.isChecked(), true)
+  assert.match(await magic.innerText(), /Auto Fast Sign cost limit\s*\$2\.50/)
+  assert.doesNotMatch(await magic.innerText(), /Allow extra swaps/)
   await automatic.uncheck()
   await start.waitFor()
   await automatic.check()

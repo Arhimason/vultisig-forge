@@ -237,3 +237,32 @@ test('unavailable storage does not change an operation or its error', async () =
     session.get = previous
   }
 })
+
+test('payment recovery only records the outcome of the wait or top-up', async () => {
+  await clearDiagnostics()
+  for (const result of [
+    'sourceWait',
+    'creditWait',
+    'bridgeWait',
+    'shortWait',
+    'unknownWait',
+  ] as const)
+    record('confirmation', 'BSC', result)
+  record('credit', 'BSC', 'shortfall')
+  record('magic.correction', 'BSC', 'automatic')
+  record('magic.correction', 'BSC', 'manual')
+  const report = await diagnosticsReport()
+  assert.equal(report.split('\n').length, 9)
+  assert.match(report, /credit shortfall/)
+  assert.match(report, /magic.correction automatic/)
+  assert.match(report, /magic.correction manual/)
+  for (const row of storage.forgeDiagnostics)
+    assert.deepEqual(Object.keys(row).sort(), [
+      'chain',
+      'ms',
+      'result',
+      'stage',
+      'time',
+    ])
+  await clearDiagnostics()
+})
