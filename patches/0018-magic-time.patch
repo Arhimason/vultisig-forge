@@ -1,5 +1,5 @@
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index 0c9f0fa..d055222 100644
+index 2af9549..0222333 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
 @@ -55,7 +55,7 @@ import {
@@ -46,7 +46,7 @@ index 0c9f0fa..d055222 100644
    const waiting = pending?.phase === 'waiting' && !error
    const prefs = useMagicPreferences()
    const fast = useCurrentVaultSecurityType() === 'fast'
-@@ -476,7 +488,10 @@ export function Magic() {
+@@ -483,7 +495,10 @@ export function Magic() {
        price: a.price,
        decimals: a.decimals,
      })
@@ -57,7 +57,7 @@ index 0c9f0fa..d055222 100644
        from: unit(from),
        gas: unit(gas),
        input: String(step?.input ?? amount),
-@@ -623,7 +638,10 @@ export function Magic() {
+@@ -630,7 +645,10 @@ export function Magic() {
                  ...pending,
                  id: crypto.randomUUID(),
                  leg: undefined,
@@ -69,7 +69,7 @@ index 0c9f0fa..d055222 100644
                  phase: leg.credit ? 'replan' : 'done',
                }
          if (!(await changePending(scope, pending.id, entry))) throw Error()
-@@ -835,6 +853,7 @@ export function Magic() {
+@@ -846,6 +864,7 @@ export function Magic() {
                        <small role="status">
                          {credit ? c.wait : c.waitSend}
                        </small>
@@ -77,7 +77,7 @@ index 0c9f0fa..d055222 100644
                      </header>
                    )}
                    {pending.phase !== 'waiting' && (
-@@ -918,6 +937,7 @@ export function Magic() {
+@@ -929,6 +948,7 @@ export function Magic() {
                  {c.search}
                  {count > 0 && ' · ' + count}
                </p>
@@ -85,7 +85,7 @@ index 0c9f0fa..d055222 100644
              </header>
              <Button
                kind="secondary"
-@@ -997,6 +1017,7 @@ export function Magic() {
+@@ -1008,6 +1028,7 @@ export function Magic() {
                                  {c[s.kind]} · {s.provider}
                                  {s.kind === 'gas' &&
                                    ' · ' + money(usd(s.from, s.input))}
@@ -93,7 +93,7 @@ index 0c9f0fa..d055222 100644
                                </small>
                                <b>
                                  {display(s.from, s.input)} {label(s.from)}
-@@ -1017,7 +1038,10 @@ export function Magic() {
+@@ -1028,7 +1049,10 @@ export function Magic() {
                            ))}
                            {goal.pay && (
                              <li>
@@ -105,7 +105,7 @@ index 0c9f0fa..d055222 100644
                                <b>
                                  {goal.value} {label(result.dest)}
                                </b>
-@@ -1034,6 +1058,16 @@ export function Magic() {
+@@ -1045,6 +1069,16 @@ export function Magic() {
                                ? '≈ ' + money(plan.cost)
                                : c.unknownCost}
                            </b>
@@ -122,7 +122,7 @@ index 0c9f0fa..d055222 100644
                          </footer>
                        </section>
                        {(next || goal.pay) && (
-@@ -1185,6 +1219,10 @@ const Body = styled.div`
+@@ -1200,6 +1234,10 @@ const Body = styled.div`
      font-size: 48px;
      color: ${getColor('primary')};
    }
@@ -133,7 +133,7 @@ index 0c9f0fa..d055222 100644
    header b {
      font-size: 20px;
    }
-@@ -1194,7 +1232,15 @@ const Body = styled.div`
+@@ -1209,7 +1247,15 @@ const Body = styled.div`
      border-top: 1px solid ${getColor('foregroundSuper')};
      padding-top: 12px;
    }
@@ -255,7 +255,7 @@ index 0000000..9ced03a
 +  )
 +}
 diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
-index 53697c0..fe0cbc1 100644
+index 5871350..a7b4cac 100644
 --- a/core/ui/vault/swap/magic/copy.ts
 +++ b/core/ui/vault/swap/magic/copy.ts
 @@ -1,6 +1,14 @@
@@ -273,7 +273,7 @@ index 53697c0..fe0cbc1 100644
    scanFailed:
      'Auto Fast Sign stopped. Blockaid could not scan this step. Review it before signing manually.',
    auto: 'Automatically sign this route, including swaps and the final transfer.',
-@@ -89,6 +97,11 @@ const en = {
+@@ -91,6 +99,11 @@ const en = {
      'Exclude assets you want to keep. Network fees may still require native coins.',
  }
  const ru: typeof en = {
@@ -285,7 +285,7 @@ index 53697c0..fe0cbc1 100644
    scanFailed:
      'Auto Fast Sign остановлен. Blockaid не смог проверить этот шаг. Проверьте его перед ручной подписью.',
    auto: 'Автоматически подписать обмены и перевод по этому маршруту.',
-@@ -180,3 +193,19 @@ const ru: typeof en = {
+@@ -184,3 +197,19 @@ const ru: typeof en = {
  }
  export const useMagicCopy = () =>
    useTranslation().i18n.language?.startsWith('ru') ? ru : en

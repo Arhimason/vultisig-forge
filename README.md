@@ -36,7 +36,9 @@ You can also open **Magic** next to **Swap** in the wallet. This works for QR-on
 
 **You can switch tabs after Magic fills in the invoice.** Keep the side panel and the original payment tab open. Leave the payment details in view on that page. Before each step and again before signing, Magic checks the original document, even if another tab is active.
 
-If Magic needs to read a QR code again or Chrome has frozen the tab, payment pauses. Click **Show payment tab**, check the invoice, then choose **Recalculate** in Magic. Completed steps stay in the route. Automatic signing stops when verification fails. If you closed or reloaded the page, or the invoice changed, check your transaction history and the merchant's payment status before starting over.
+If the page is still loading or Chrome temporarily fails to take a screenshot, Magic retries the invoice check once. If payment pauses, use **Show payment tab** when offered. If you're already there, make sure the invoice is visible and choose **Recalculate** in Magic.
+
+Completed steps stay in the route. Automatic signing stops when verification fails. If you closed or reloaded the page, or the invoice changed, check your transaction history and the merchant's payment status before starting over.
 
 1. **Choose a goal.** Use **Pay an address** for a transfer without a memo or tag. Use **Top up my wallet** to set a target balance on your own address. For manual entry, add the destination asset and its network coin to Wallet first.
 2. **Choose funding sources.** Under **Allowed sources**, exclude any assets you want to keep. **Quick** checks for a direct transfer and considers up to two swap sources. **Extended** can combine up to three assets or swap through the network coin. If Quick cannot complete the route, **Try Extended search** keeps your payment details, buffer and source choices.
@@ -89,6 +91,8 @@ To compare two Magic attempts, clear the log, reload the payment page and try ag
 | `magic.panel clicked` then `opened` | Chrome opened the panel and Forge saved the request. |
 | `magic.invoice no-response` | Forge could not read the payment page. Check site access and return to the original tab. |
 | `magic.invoice tab-unavailable` | The invoice tab could not be checked. Return to it and make sure the payment details are visible. |
+| `magic.invoice retryable` or `magic.qr retryable` | The page was loading or Chrome could not capture it. Magic waits 1.2 seconds before checking again. |
+| `magic.invoice timeout` | The invoice check took longer than 4.5 seconds. Check the payment details and choose **Recalculate**. |
 | `magic.qr access-denied` | Chrome denied screen capture. Visible text may still work. |
 | `magic.network ok` | Magic added the network and its native coin to Wallet. |
 | `magic.asset ok` | Magic added the payment token to Wallet. |

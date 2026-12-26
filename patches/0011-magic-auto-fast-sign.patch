@@ -378,7 +378,7 @@ index 2054e2e..e9ace34 100644
                <ReviewTerms
                  terms={terms}
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index 06f1696..e033552 100644
+index 0b79fee..03eae9f 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
 @@ -9,6 +9,7 @@ import { getColor } from '@lib/ui/theme/getters'
@@ -497,16 +497,16 @@ index 06f1696..e033552 100644
      const task = new AbortController()
      controller.current = task
      setError('')
-@@ -273,6 +317,8 @@ export function Magic() {
-     )
+@@ -278,6 +322,8 @@ export function Magic() {
+     })
      if (signal?.aborted) return false
-     if (valid) return true
+     if (valid === true) return true
 +    revoke()
 +    setOptIn(false)
      setReview(undefined)
      setResult(undefined)
-     setError(valid === false ? c.expired : 'invoice-unavailable')
-@@ -354,10 +400,58 @@ export function Magic() {
+     setError(valid === false ? c.expired : valid)
+@@ -359,10 +405,58 @@ export function Magic() {
      const entry = { ...base, phase: 'review' as const, leg }
      task.signal.throwIfAborted()
      await save(prev, entry)
@@ -566,7 +566,7 @@ index 06f1696..e033552 100644
      const task = new AbortController()
      controller.current = task
      setBusy(true)
-@@ -421,7 +515,7 @@ export function Magic() {
+@@ -426,7 +520,7 @@ export function Magic() {
      return () => task.abort()
    }, [pending, creditCoin, c.session, scope])
  
@@ -575,7 +575,7 @@ index 06f1696..e033552 100644
      return (
        <Review
          {...review}
-@@ -430,6 +524,8 @@ export function Magic() {
+@@ -435,6 +529,8 @@ export function Magic() {
          update={update}
          fail={fail}
          close={() => {
@@ -584,7 +584,7 @@ index 06f1696..e033552 100644
            setReview(undefined)
            if (!review.entry.history.length) void save(review.entry).catch(fail)
          }}
-@@ -664,7 +760,13 @@ export function Magic() {
+@@ -673,7 +769,13 @@ export function Magic() {
                  </section>
                  {!!pending.history.length && <Receipt entry={pending} />}
                  {(pending.phase === 'review' || pending.phase === 'replan') && (
@@ -599,7 +599,7 @@ index 06f1696..e033552 100644
                      {c.retry}
                    </Button>
                  )}
-@@ -743,7 +845,10 @@ export function Magic() {
+@@ -752,7 +854,10 @@ export function Magic() {
                            {c.cost}
                            <select
                              value={selected}
@@ -611,7 +611,7 @@ index 06f1696..e033552 100644
                            >
                              {result.plans.map((p, i) => (
                                <option key={i} value={i}>
-@@ -809,14 +914,45 @@ export function Magic() {
+@@ -818,14 +923,45 @@ export function Magic() {
                        </section>
                        {(next || goal.pay) && (
                          <>
@@ -981,7 +981,7 @@ index 0000000..759e647
 +  )
 +}
 diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
-index 7bc8f19..53697c0 100644
+index 6a8e297..5871350 100644
 --- a/core/ui/vault/swap/magic/copy.ts
 +++ b/core/ui/vault/swap/magic/copy.ts
 @@ -1,6 +1,16 @@
@@ -1001,7 +1001,7 @@ index 7bc8f19..53697c0 100644
    invoice: 'Invoice from',
    expired:
      'Could not verify this invoice. Check the original page and payment status before continuing.',
-@@ -79,6 +89,16 @@ const en = {
+@@ -81,6 +91,16 @@ const en = {
      'Exclude assets you want to keep. Network fees may still require native coins.',
  }
  const ru: typeof en = {

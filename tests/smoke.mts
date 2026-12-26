@@ -309,18 +309,71 @@ try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
     return tab.url?.startsWith('https://invoice.test/')
   })
-  await magic
-    .getByRole('button', { name: 'Recalculate', exact: true })
-    .evaluate(el => el.click())
+  const recalculate = magic.getByRole('button', {
+    name: 'Recalculate',
+    exact: true,
+  })
+  await recalculate.evaluate(el => el.click())
   await launch.waitFor()
+  // A failed capture while still on the invoice must not suggest switching tabs.
+  await page.evaluate(() => {
+    const capture = chrome.tabs.captureVisibleTab
+    let failures = 0
+    chrome.tabs.captureVisibleTab = async (...args) => {
+      if (++failures <= 2) throw Error('Image could not be captured.')
+      return capture(...args)
+    }
+  })
   await launch.evaluate(el => el.click())
+  await magic
+    .getByRole('alert')
+    .filter({ hasText: /could not read the invoice/ })
+    .waitFor()
+  assert.equal(await magic.getByText('Show payment tab').count(), 0)
+  assert.equal(await page.getByRole('dialog').count(), 0)
+  await recalculate.evaluate(el => el.click())
+  await launch.waitFor()
+  // Chrome sets the entire tab to loading while a subframe is pending.
+  const widget = Promise.withResolvers<void>()
+  await invoiceTab.route('https://invoice.test/widget', async route => {
+    await widget.promise
+    await route.fulfill({ contentType: 'text/html', body: 'widget' })
+  })
+  await invoiceTab.evaluate(() => {
+    const frame = document.createElement('iframe')
+    frame.hidden = true
+    frame.src = '/widget'
+    document.body.append(frame)
+  })
+  await page.waitForFunction(async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+    return (
+      tab.url?.startsWith('https://invoice.test/') && tab.status === 'loading'
+    )
+  })
+  try {
+    await launch.evaluate(el => el.click())
+    await page.waitForFunction(
+      async () => {
+        const { forgeDiagnostics } =
+          await chrome.storage.session.get('forgeDiagnostics')
+        return forgeDiagnostics?.some(
+          row => row.stage === 'magic.invoice' && row.result === 'retryable'
+        )
+      },
+      null,
+      { polling: 40, timeout: 4500 }
+    )
+  } finally {
+    widget.resolve()
+  }
   await page.getByRole('dialog', { name: /send overview/i }).waitFor()
   await worker.evaluate(
     k => chrome.storage.session.remove(k),
     'forge.magic.' + vaultId
   )
   console.log(
-    'QR paused off-tab, no unrelated capture, explicit return and review OK'
+    'QR paused off-tab, active capture errors stayed on the invoice, widget load recovered before review OK'
   )
   await withQR(recipient.slice(0, -1) + '2')
   // Allow the full 4.5 s scan deadline before asserting a negative result.

@@ -253,6 +253,93 @@ test('only rechecks can read the original inactive tab, never a different invoic
   }
 })
 
+test('loading retries once on the original tab with fresh evidence', async () => {
+  const tab = {
+    id: 1,
+    windowId: 1,
+    url: 'https://invoice.test/pay',
+    active: true,
+    status: 'complete',
+  }
+  let snapshot = page(invoice)
+  let loads = 0
+  let reads = 0
+  globalThis.chrome = {
+    tabs: {
+      query: async () => [tab],
+      get: async id => {
+        assert.equal(id, tab.id)
+        return loads-- > 0 ? { ...tab, status: 'loading' } : tab
+      },
+      sendMessage: async () => {
+        reads++
+        return snapshot
+      },
+    },
+  }
+  try {
+    const goal = await scanInvoice(coins)
+    reads = 0
+    loads = 1
+    assert.equal(await invoiceCurrent(goal, coins), true)
+    assert.equal(reads, 2)
+    loads = 1
+    snapshot = { ...page(invoice), documentKey: 'reloaded' }
+    assert.equal(await invoiceCurrent(goal, coins), false)
+    assert.equal(reads, 3)
+    loads = 2
+    await assert.rejects(invoiceCurrent(goal, coins), /loading/)
+    assert.equal(loads, 0)
+    assert.equal(reads, 3)
+    loads = 1
+    const task = new AbortController()
+    const pending = invoiceCurrent(goal, coins, task.signal)
+    task.abort()
+    await assert.rejects(pending, { name: 'AbortError' })
+    assert.equal(reads, 3)
+  } finally {
+    delete globalThis.chrome
+  }
+})
+
+test('a capture retry rechecks the payment and never drops required QR evidence', async () => {
+  const tab = {
+    id: 1,
+    windowId: 1,
+    url: 'https://invoice.test',
+    active: true,
+    status: 'complete',
+  }
+  let captures = 0
+  let text = invoice
+  globalThis.chrome = {
+    tabs: {
+      query: async () => [tab],
+      get: async () => tab,
+      sendMessage: async () => ({ ...page(text), media: true }),
+      captureVisibleTab: async () => {
+        if (++captures === 2) {
+          text = invoice.replace('12.50', '13')
+          throw Error('MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND quota exceeded')
+        }
+        if (captures === 4) throw Error('Image could not be captured.')
+        throw Error('activeTab permission required')
+      },
+    },
+  }
+  try {
+    const goal = await scanInvoice(coins)
+    assert.equal(await invoiceCurrent(goal, coins), false)
+    assert.equal(captures, 3)
+    text = invoice
+    const qr = { ...goal, source: { ...goal.source, qr: true } }
+    assert.equal(await invoiceCurrent(qr, coins), false)
+    assert.equal(captures, 5)
+  } finally {
+    delete globalThis.chrome
+  }
+})
+
 test('a tab switch during a text read is safe, during QR capture it blocks signing', async () => {
   const tab = {
     id: 1,
