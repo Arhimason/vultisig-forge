@@ -1,7 +1,7 @@
 """The Forge counter starts at 1 again for each upstream release."""
 import re
 
-REVISION = 8
+REVISION = 9
 
 
 def versions(pin):
