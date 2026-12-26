@@ -57,8 +57,8 @@ class ForgeTests(unittest.TestCase):
         self.pack()
         manifest = self.target / "extension/manifest.json"
         data = json.loads(manifest.read_text())
-        self.assertEqual(data["version_name"], "v1.0.0-forge.9")
-        self.assertEqual(data["version"], "1.0.0.9")
+        self.assertEqual(data["version_name"], "v1.0.0-forge.10")
+        self.assertEqual(data["version"], "1.0.0.10")
         forge.dump(manifest, dict(data, version="0.2.1"))
         with self.assertRaisesRegex(ValueError, "Forge version"):
             verify.verify(self.target, self.pin, {})
