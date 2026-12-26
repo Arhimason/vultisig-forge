@@ -200,6 +200,7 @@ try {
         transactionRequest: { data },
         estimate: {
           toAmount: String(output),
+          executionDuration: gas ? 60 : scenario === 'costly' ? undefined : 120,
           gasCosts: [{ amount: '5000' }],
           feeCosts: [
             {
@@ -296,6 +297,12 @@ try {
   assert.equal(await magic.getByRole('alert').count(), 0)
   assert.ok(requests > 0 && requests <= 8)
   const details = magic.getByTestId('magic-gas')
+  const estimate = magic.getByTestId('magic-time')
+  assert.equal(await estimate.innerText(), '~3m')
+  const stepTimes = magic.locator('li small:first-child')
+  assert.match(await stepTimes.first().innerText(), /~1m/)
+  assert.match(await stepTimes.nth(1).innerText(), /~2m/)
+  assert.match(await stepTimes.last().innerText(), /~10s/)
   const start = magic.getByText('Start route', { exact: true })
   const recalculate = magic.getByText('Recalculate', { exact: true })
   const invoice = magic.getByTestId('magic-invoice')
@@ -313,6 +320,8 @@ try {
   scenario = 'costly'
   await recalculate.click()
   await magic.getByText(/Expensive top-up/).waitFor()
+  assert.equal(await estimate.innerText(), 'Unavailable')
+  assert.match(await stepTimes.first().innerText(), /~1m/)
   assert.equal(await auto.isChecked(), false)
   assert.equal(await auto.isDisabled(), true)
   assert.match(await magic.getByRole('alert').innerText(), /Expensive top-up/)
@@ -337,6 +346,7 @@ try {
   await magic.getByText('Compare routes', { exact: true }).click()
   const expand = magic.getByText('Try Extended search', { exact: true })
   await expand.waitFor()
+  assert.equal(await estimate.count(), 0)
   assert.equal(await start.count(), 0)
   assert.match(await magic.innerText(), /Gas shortfall for this transfer.*BNB/)
   assert.ok(requests > 0 && requests <= 8)
@@ -425,6 +435,7 @@ try {
   assert.equal(await auto.isChecked(), false)
   const legs = magic.locator('li')
   assert.equal(await legs.count(), 5)
+  assert.equal(await estimate.innerText(), '~7m')
   const topup = await legs.first().innerText()
   assert.match(topup, /Gas top-up/)
   const swaps = (await legs.allInnerTexts()).slice(1, 4)

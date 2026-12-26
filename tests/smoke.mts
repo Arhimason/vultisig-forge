@@ -243,6 +243,8 @@ try {
   assert.equal(await magic.getByPlaceholder('0.00').inputValue(), '0.125')
   const launch = magic.getByText('Start route')
   await launch.waitFor()
+  const estimate = magic.getByTestId('magic-time')
+  assert.equal(await estimate.innerText(), '~30s')
   const gasDetails = magic.getByTestId('magic-gas')
   assert.equal(await gasDetails.evaluate(el => el.hasAttribute('open')), false)
   await gasDetails.locator('summary').click()
@@ -311,6 +313,7 @@ try {
   await magic.getByText('Top up my wallet').click()
   await compare.click()
   await magic.getByText('Your target balance is available.').waitFor()
+  assert.equal(await estimate.count(), 0)
   await magic.getByText('Pay an address').click()
   await magic.locator('textarea').fill(recipient)
   await compare.click()
@@ -336,6 +339,8 @@ try {
   assert.equal(await page.getByTestId('send-form').count(), 0)
   await reloadMagic()
   await magic.getByText('Route paused before signing.').waitFor()
+  const timer = magic.getByRole('timer')
+  assert.equal(await timer.count(), 0)
   await magic.getByText(recipient).waitFor()
   assert.match(await magic.innerText(), /0\.123456789012345678/)
   await magic.getByText('Clear this task').click()
@@ -350,6 +355,7 @@ try {
   await compare.click()
   await gasDetails.locator('summary').click()
   const gasText = await gasDetails.innerText()
+  assert.equal(await estimate.innerText(), '~1m')
   assert.match(gasText, /Swap reserve · 0\.00055 ETH/)
   assert.match(gasText, /Send reserve · 0\.\d+ ETH/)
   assert.match(gasText, /Estimated balance after route ≈ 0\.89\d+ ETH/)
@@ -366,7 +372,10 @@ try {
   assert.match(await swapReview.innerText(), /0\.1005\s*ETH/)
   // Simulate a resumed broadcast in the disposable session only. No passwords,
   // signatures, live RPC or production hooks in the extension.
-  const simulateBroadcast = async (digit: string) => {
+  const origin = Date.now()
+  const at = (seconds: number) =>
+    page.clock.setFixedTime(new Date(origin + seconds * 1000))
+  const simulateBroadcast = async (digit: string, seconds: number) => {
     const entry = await worker.evaluate(
       async key => (await chrome.storage.session.get(key))[key],
       scope
@@ -380,18 +389,32 @@ try {
           ...entry,
           phase: 'waiting',
           id: 'test-' + digit,
-          leg: { ...entry.leg, hashes: ['0x' + digit.repeat(64)] },
+          leg: {
+            ...entry.leg,
+            sentAt: origin + seconds * 1000,
+            hashes: ['0x' + digit.repeat(64)],
+          },
         },
       }
     )
     await reloadMagic()
     return entry
   }
-  const trade = await simulateBroadcast('1')
+  await at(10)
+  const trade = await simulateBroadcast('1', 0)
   assert.equal(trade.leg.input, '100500000000000000')
   assert.equal(trade.leg.credit.expected, '100500000')
   const waiting = magic.getByText(/Checking network confirmation/)
   await waiting.waitFor()
+  assert.equal(await timer.innerText(), 'Remaining ~50s · Elapsed 00:10')
+  // The swap is late, even with time left in the budget for the final send.
+  await at(31)
+  await timer.filter({ hasText: 'Taking longer than estimated' }).waitFor()
+  assert.equal(
+    await timer.innerText(),
+    'Taking longer than estimated · Elapsed 00:31'
+  )
+  assert.equal(await magic.getByTestId('magic-total').count(), 0)
   const hasMotion = () =>
     magic
       .locator('header')
@@ -415,11 +438,13 @@ try {
     .waitFor({ timeout: 30000 })
 
   receiptReady = false
-  const payment = await simulateBroadcast('2')
+  await at(55)
+  const payment = await simulateBroadcast('2', 45)
   assert.equal(payment.leg.input, '100000000')
   assert.equal(payment.goal.address, recipient)
   assert.equal(payment.history.length, 1)
   await waiting.waitFor()
+  assert.equal(await timer.innerText(), 'Remaining ~20s · Elapsed 00:55')
   assert.equal(await hasMotion(), true)
   await magic.getByText('Transaction hash', { exact: true }).click()
   await magic.getByText('0x' + '2'.repeat(64), { exact: true }).waitFor()
@@ -427,10 +452,16 @@ try {
   receiptReady = true
   const total = magic.getByTestId('magic-total')
   await total.waitFor({ timeout: 12000 })
+  assert.equal(await timer.count(), 0)
+  await at(90)
+  assert.match(await total.innerText(), /Elapsed 00:55/)
+  await page.clock.setFixedTime(new Date())
   assert.equal(await hasMotion(), false)
   assert.match(await total.innerText(), /\$0\.042\s*·\s*0\.042%/)
   assert.equal(await magic.locator('details[open]').count(), 0)
   await magic.getByText(/Route details/).click()
+  assert.match(await magic.innerText(), /00:31/)
+  assert.match(await magic.innerText(), /00:10/)
   await magic
     .getByText(/Fees and transaction hashes/)
     .last()
