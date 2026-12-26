@@ -212,15 +212,15 @@ index 9a6da8f..cc8992e 100644
              .then(saved => (saved ? update(waiting) : fail()))
 diff --git a/core/ui/vault/swap/magic/RouteClock.tsx b/core/ui/vault/swap/magic/RouteClock.tsx
 new file mode 100644
-index 0000000..a02afbc
+index 0000000..9ced03a
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/RouteClock.tsx
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,38 @@
 +import { useEffect, useState } from 'react'
 +
 +import { useFormatMagicEta, useMagicCopy } from './copy'
 +import type { Pending } from './session'
-+import { elapsedTime } from './timing'
++import { countdownSeconds, elapsedTime } from './timing'
 +
 +export function RouteClock({ entry }: { entry: Pending }) {
 +  const c = useMagicCopy()
@@ -238,26 +238,31 @@ index 0000000..a02afbc
 +  // A replan replaces the rest of the route. Only count down the current
 +  // broadcast, never spend the next step's budget on a delayed bridge.
 +  const elapsed = leg?.sentAt ? Math.max(0, (now - leg.sentAt) / 1000) : 0
-+  const late = leg?.stepSeconds && elapsed >= leg.stepSeconds
++  const late = leg?.stepSeconds && elapsed >= countdownSeconds(leg.stepSeconds)
++  const remaining =
++    leg?.sentAt && leg.routeSeconds
++      ? countdownSeconds(leg.routeSeconds) - elapsed
++      : 0
 +  return (
-+    <small data-testid="magic-clock" role="timer">
++    <small role="timer">
 +      {late
 +        ? c.delayed + ' · '
-+        : leg?.routeSeconds && leg.sentAt
-+          ? c.left + ' ' + format(leg.routeSeconds - elapsed) + ' · '
++        : remaining > 0
++          ? c.left + ' ' + format(remaining) + ' · '
 +          : null}
 +      {c.elapsed} {elapsedTime(start, now)}
 +    </small>
 +  )
 +}
 diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
-index c345bff..94885ed 100644
+index c345bff..8c6ce6f 100644
 --- a/core/ui/vault/swap/magic/copy.ts
 +++ b/core/ui/vault/swap/magic/copy.ts
-@@ -1,6 +1,13 @@
+@@ -1,6 +1,14 @@
  import { useTranslation } from 'react-i18next'
  
 +import { useFormatSwapRouteEta } from '../form/advanced/swapRouteEta'
++import { countdownSeconds } from './timing'
 +
  const en = {
 +  time: 'Estimated time',
@@ -268,7 +273,7 @@ index c345bff..94885ed 100644
    scanFailed:
      'Auto Fast Sign stopped. Blockaid could not scan this step. Review it before signing manually.',
    auto: 'Automatically sign this route, including swaps and the final transfer.',
-@@ -86,6 +93,11 @@ const en = {
+@@ -86,6 +94,11 @@ const en = {
      'Exclude assets you want to keep. Network fees may still require native coins.',
  }
  const ru: typeof en = {
@@ -280,7 +285,7 @@ index c345bff..94885ed 100644
    scanFailed:
      'Auto Fast Sign остановлен. Blockaid не смог проверить этот шаг. Проверьте его перед ручной подписью.',
    auto: 'Автоматически подписать обмены и перевод по этому маршруту.',
-@@ -174,3 +186,15 @@ const ru: typeof en = {
+@@ -174,3 +187,19 @@ const ru: typeof en = {
  }
  export const useMagicCopy = () =>
    useTranslation().i18n.language?.startsWith('ru') ? ru : en
@@ -293,8 +298,12 @@ index c345bff..94885ed 100644
 +    unit: 'second',
 +    unitDisplay: 'narrow',
 +  })
-+  return (n: number) =>
-+    n > 55 ? formatMinutes(n) : '~' + seconds.format(5 * Math.ceil(n / 5))
++  return (n: number) => {
++    const duration = countdownSeconds(n)
++    return duration >= 60
++      ? formatMinutes(duration)
++      : '~' + seconds.format(duration)
++  }
 +}
 diff --git a/core/ui/vault/swap/magic/session.ts b/core/ui/vault/swap/magic/session.ts
 index a7309ac..8e7e123 100644
@@ -315,10 +324,10 @@ index a7309ac..8e7e123 100644
    balanceAfter?: string
 diff --git a/core/ui/vault/swap/magic/timing.ts b/core/ui/vault/swap/magic/timing.ts
 new file mode 100644
-index 0000000..99102ad
+index 0000000..fb9ab75
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/timing.ts
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,82 @@
 +import { Chain } from '@vultisig/core-chain/Chain'
 +import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
 +import { evmChainInfo } from '@vultisig/core-chain/chains/evm/chainInfo'
@@ -387,6 +396,13 @@ index 0000000..99102ad
 +      : undefined
 +  return { seconds, total }
 +}
++
++// Do not flag a delay before either the quote or its rounded display time.
++// Round the whole route independently so rounding errors don't accumulate.
++export const countdownSeconds = (seconds: number) =>
++  seconds < 60
++    ? 5 * Math.ceil(seconds / 5)
++    : Math.max(seconds, 60 * Math.round(seconds / 60))
 +
 +export function elapsedTime(start: number, end: number) {
 +  const seconds = Math.max(0, Math.floor((end - start) / 1000))

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,6 +11,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { useCoreNavigate } from '../../../navigation/hooks/useCoreNavigate'
 import { useKeysignMutationListener } from '../../../mpc/keysign/action/state/keysignMutationListener'
 import { Review } from './Review'
+import { RouteClock } from './RouteClock'
 import { key } from './plan'
 
 vi.mock('../../../chain/providers/WalletCoreProvider', () => ({
@@ -19,7 +21,14 @@ vi.mock('../../state/currentVault', () => ({
   useCurrentVaultNullablePublicKey: () => null,
 }))
 vi.mock('./copy', () => ({
-  useMagicCopy: () => ({ changed: 'blocked', autoStopped: 'paused' }),
+  useMagicCopy: () => ({
+    changed: 'blocked',
+    autoStopped: 'paused',
+    left: 'left',
+    elapsed: 'elapsed',
+    delayed: 'delayed',
+  }),
+  useFormatMagicEta: () => String,
 }))
 vi.mock('./portfolio', () => ({
   readBalance: async () => 0n,
@@ -161,8 +170,37 @@ const setup = (
 }
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   amount = '10'
+})
+it.each([
+  [1, 5],
+  [31, 35],
+  [75, 75],
+  [91, 120],
+])('waits for both the quoted and displayed %i-second estimate', (eta, end) => {
+  vi.useFakeTimers()
+  const leg = {
+    sentAt: Date.now() - (end - 1) * 1000,
+    stepSeconds: eta,
+    routeSeconds: eta,
+  }
+  render(<RouteClock entry={{ history: [], leg }} />)
+  const timer = screen.getByRole('timer')
+  expect(timer.textContent).toMatch(/^left 1 · elapsed /)
+  act(() => {
+    vi.advanceTimersByTime(1000)
+  })
+  expect(timer.textContent).toMatch(/^delayed · elapsed /)
+})
+it('resumes without inventing a start time or a missing estimate', () => {
+  vi.useFakeTimers()
+  const { rerender } = render(<RouteClock entry={{ history: [], leg: {} }} />)
+  expect(screen.queryByRole('timer')).toBeNull()
+  const leg = { sentAt: Date.now() - 65000 }
+  rerender(<RouteClock entry={{ history: [], leg }} />)
+  expect(screen.getByRole('timer').textContent).toBe('elapsed 01:05')
 })
 it.each([true, false])(
   'hands off only after approval and records returned hash (swap %s)',
