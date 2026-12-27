@@ -182,6 +182,7 @@ def build(pin, trial, live):
         run_test(src, "smoke.mts", options=["--import", "tsx"], args=[output / "extension"])
         run_test(src, "magic-gas.mts", options=["--import", "tsx"], args=[output / "extension"])
         run_test(src, "magic-panel.mts", options=["--import", "tsx"], args=[output / "extension"])
+        run_test(src, "magic-pages.mts", options=["--import", "tsx"], args=[output / "extension"])
         run_test(src, "home.mts", options=["--import", "tsx"], args=[output / "extension"])
         git(src, "diff", "--exit-code")
         if patches != {p.name: sha(p) for p in series()}:

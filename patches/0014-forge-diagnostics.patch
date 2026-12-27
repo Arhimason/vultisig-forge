@@ -1,5 +1,5 @@
 diff --git a/clients/extension/src/background/magicPanel.ts b/clients/extension/src/background/magicPanel.ts
-index 0fce9bd..afe11fc 100644
+index 0fce9bd..c35817c 100644
 --- a/clients/extension/src/background/magicPanel.ts
 +++ b/clients/extension/src/background/magicPanel.ts
 @@ -1,3 +1,4 @@
@@ -15,7 +15,7 @@ index 0fce9bd..afe11fc 100644
      sender.id !== chrome.runtime.id ||
      sender.frameId !== 0 ||
      !sender.url?.startsWith('https://') ||
-@@ -14,7 +14,23 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
+@@ -14,7 +14,25 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
      !tab.active
    )
      return
@@ -27,6 +27,8 @@ index 0fce9bd..afe11fc 100644
 +      code === 'ambiguous' ||
 +      code === 'incomplete' ||
 +      code === 'page-limit' ||
++      code === 'not-payable' ||
++      code === 'required-note' ||
 +      code === 'filtered'
 +    )
 +      record('magic.page', null, code)
@@ -39,7 +41,7 @@ index 0fce9bd..afe11fc 100644
      respond(false)
      return
    }
-@@ -29,8 +45,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
+@@ -29,8 +47,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
        chrome.storage.session.set({ ['forge.panel.' + tab.windowId]: request })
      )
      .then(
@@ -214,24 +216,10 @@ index 7d80379..ff9e944 100644
      function onChange(changes: Record<string, chrome.storage.StorageChange>) {
        if (changes[key]?.newValue) void consume()
 diff --git a/clients/extension/src/content/magicButton.ts b/clients/extension/src/content/magicButton.ts
-index 81b242d..047e5e8 100644
+index 0311def..921218f 100644
 --- a/clients/extension/src/content/magicButton.ts
 +++ b/clients/extension/src/content/magicButton.ts
-@@ -41,11 +41,11 @@ const amount = new RegExp(
- // chain, contract and recipient or read the pixels of a QR after a click.
- function suggestion(page: Snapshot, elements: Element[], link?: Element) {
-   const card = invoiceText(page)
--  if (!card) return
-+  if (!card) return 'filtered'
-   const { visible, anchors } = card
-   const request = page.links[0] ?? visible.match(uri)?.[0]
-   const addresses = visible.match(addressPattern) ?? []
--  if (new Set(addresses).size > 1) return
-+  if (new Set(addresses).size > 1) return 'ambiguous'
-   const row = anchors[0] ?? card.rows.find(r => uri.test(r.text))
-   const anchor = link ?? (row && elements[page.rows.indexOf(row)])
-   if (!anchor) return
-@@ -93,6 +93,15 @@ export function magicButton(
+@@ -110,6 +110,15 @@ export function magicButton(
    let enabled = false
    let timer: number | undefined
    let retries = 0
@@ -247,31 +235,36 @@ index 81b242d..047e5e8 100644
    function remove() {
      host.remove()
      identity = ''
-@@ -116,7 +125,14 @@ export function magicButton(
-       links: Element[] = []
-     const page = read(elements, links)
+@@ -140,6 +149,20 @@ export function magicButton(
+     const page = snapshot ?? read(elements, links)
      const found = page && suggestion(page, elements, links[0])
--    if (!found) {
-+    if (!found || typeof found === 'string') {
+     if (!found || typeof found === 'string') {
 +      if (
-+        retries === 2 &&
-+        ((intent.test(text) && amount.test(text)) ||
-+          uri.test(text) ||
++        (retries === 2 ||
++          found === 'required-note' ||
++          found === 'not-payable') &&
++        ((page
++          ? page.rows.some(
++              row => intent.test(row.text) || amountLabel.test(row.text)
++            ) && tickers.test(text)
++          : intent.test(text) && possible.test(text)) ||
++          page?.blocked ||
++          paymentPattern.test(text) ||
 +          links.length)
 +      )
 +        report(found || (page ? 'incomplete' : 'page-limit'))
        // Overlays and Web Animations can hide a bill without mutating the DOM.
        if (timer === undefined && retries < 2) {
          retries++
-@@ -128,6 +144,7 @@ export function magicButton(
+@@ -151,6 +174,7 @@ export function magicButton(
        identity = found.identity
        ticket = crypto.randomUUID()
        setPhase('ready')
 +      report('shown')
      }
-     const target =
-       found.anchor.closest('p,pre,li,dd,label,a,button') ?? found.anchor
-@@ -144,7 +161,7 @@ export function magicButton(
+     // Keep the button outside copy controls and horizontal input groups.
+     let target =
+@@ -183,7 +207,7 @@ export function magicButton(
      if (!event.isTrusted || button.disabled) return
      const previous = ticket
      const documentKey = refresh()
@@ -404,10 +397,10 @@ index 6d727c8..da3b445 100644
  })
 diff --git a/core/ui/forgeDiagnostics.ts b/core/ui/forgeDiagnostics.ts
 new file mode 100644
-index 0000000..e6f0abe
+index 0000000..2194001
 --- /dev/null
 +++ b/core/ui/forgeDiagnostics.ts
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,243 @@
 +import { Chain } from '@vultisig/core-chain/Chain'
 +
 +const key = 'forgeDiagnostics'
@@ -467,6 +460,8 @@ index 0000000..e6f0abe
 +  'shown',
 +  'ambiguous',
 +  'filtered',
++  'not-payable',
++  'required-note',
 +  'incomplete',
 +  'page-limit',
 +  'changed',
@@ -713,10 +708,10 @@ index e9ace34..36031c2 100644
    }, [auto, scanResult, scanError, keysignPayloadQuery.error])
    // "Continue anyway" waives the verdict for the payload it was given for, and
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index 03f5ec8..9eb6c02 100644
+index 91bf5d4..64419bf 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
-@@ -19,6 +19,11 @@ import styled, { keyframes } from 'styled-components'
+@@ -20,6 +20,11 @@ import styled, { keyframes } from 'styled-components'
  import { useCoinPricesQuery } from '../../../chain/coin/price/queries/useCoinPricesQuery'
  import { useAssertWalletCore } from '../../../chain/providers/WalletCoreProvider'
  import { getBlockaidTxValidationQuery } from '../../../chain/security/blockaid/tx/queries/blockaidTxValidation'
@@ -728,7 +723,7 @@ index 03f5ec8..9eb6c02 100644
  import { getSendFeeEstimateWithTronMemo } from '../../../mpc/keysign/fee/tronMemoFee'
  import { useCoreViewState } from '../../../navigation/hooks/useCoreViewState'
  import { usePasscode } from '../../../passcodeEncryption/state/passcode'
-@@ -158,12 +163,16 @@ export function Magic() {
+@@ -159,12 +164,16 @@ export function Magic() {
        .then(entry => {
          if (!active) return
          if (entry) {
@@ -746,39 +741,39 @@ index 03f5ec8..9eb6c02 100644
      return () => {
        active = false
        controller.current?.abort()
-@@ -173,6 +182,7 @@ export function Magic() {
-   const touched = useRef(false)
-   const auto = useRef(false)
-   const scan = useEffectEvent(async (signal: AbortSignal) => {
+@@ -185,6 +194,7 @@ export function Magic() {
+     const onIssue = (reason: keyof typeof c.invoiceIssues) => {
+       issue = reason
+     }
 +    record('magic.invoice', null, 'waiting')
-     const invoice = await deadline(scanInvoice(coins, magicSource), 4500)
-     if (!invoice || signal.aborted || touched.current) return
-     const coin = coins.find(a => key(a) === invoice.asset)
-@@ -185,15 +195,21 @@ export function Magic() {
+     const invoice = await deadline(
+       scanInvoice(coins, magicSource, onIssue),
+       4500
+@@ -201,8 +211,11 @@ export function Magic() {
          walletCore,
          t,
        })
 -    )
 +    ) {
 +      record('magic.invoice', coin?.chain ?? null, 'invalid-recipient')
-       return
+       return explain('invalid-recipient')
 +    }
 +    record('magic.invoice', coin.chain, 'ok')
+     setHint(undefined)
      auto.current = true
      setGoal({ ...goal, ...invoice })
-   })
+@@ -210,7 +223,9 @@ export function Magic() {
    useEffect(() => {
      if (!loaded || pending || touched.current || goal.source) return
      const task = new AbortController()
--    void scan(task.signal).catch(() => undefined)
+-    void scan(task.signal).catch(() => {
 +    void scan(task.signal).catch(error => {
 +      if (!task.signal.aborted)
 +        record('magic.invoice', null, failureCode(error))
-+    })
-     return () => task.abort()
-   }, [loaded, pending, goal.source, scope])
-   const calculate = useEffectEvent(() => void run())
-@@ -245,6 +261,15 @@ export function Magic() {
+       if (!task.signal.aborted && !touched.current && (magicSource || attempt))
+         setHint('unavailable')
+     })
+@@ -266,6 +281,15 @@ export function Magic() {
    }
    async function run(resume?: Pending, deep = goal.deep) {
      if (!target || !amount || busy) return
@@ -794,7 +789,7 @@ index 03f5ec8..9eb6c02 100644
      if (!resume) setOptIn(v => (v === false ? false : undefined))
      const task = new AbortController()
      controller.current = task
-@@ -266,33 +291,42 @@ export function Magic() {
+@@ -287,33 +311,42 @@ export function Magic() {
            t,
          })
          if (same || invalid) {
@@ -858,7 +853,7 @@ index 03f5ec8..9eb6c02 100644
        if (task.signal.aborted) return
        if (!resume) {
          setResult(value)
-@@ -324,15 +358,25 @@ export function Magic() {
+@@ -345,15 +378,25 @@ export function Magic() {
    }
  
    async function checkInvoice(signal?: AbortSignal) {
@@ -884,7 +879,7 @@ index 03f5ec8..9eb6c02 100644
      if (valid === true) return true
      revoke()
      setOptIn(false)
-@@ -366,6 +410,11 @@ export function Magic() {
+@@ -387,6 +430,11 @@ export function Magic() {
      if (step) {
        if (!hasCurrentQuotes(steps) || history.length >= 12) {
          setResult(undefined)
@@ -896,7 +891,7 @@ index 03f5ec8..9eb6c02 100644
          setError(c.changed)
          return
        }
-@@ -387,6 +436,7 @@ export function Magic() {
+@@ -408,6 +456,7 @@ export function Magic() {
        )
        const message = Object.values(errors).find(Boolean)
        if (message) {
@@ -904,7 +899,7 @@ index 03f5ec8..9eb6c02 100644
          setError(message)
          return
        }
-@@ -424,16 +474,20 @@ export function Magic() {
+@@ -445,16 +494,20 @@ export function Magic() {
      task.signal.throwIfAborted()
      await save(prev, entry)
      if (task.signal.aborted) return
@@ -925,7 +920,7 @@ index 03f5ec8..9eb6c02 100644
      const { signal } = permit.controller
      setReview({
        entry,
-@@ -468,17 +522,30 @@ export function Magic() {
+@@ -489,17 +542,30 @@ export function Magic() {
                return false
            }
            if (scanEnabled) {
@@ -965,7 +960,7 @@ index 03f5ec8..9eb6c02 100644
            )
          },
        },
-@@ -487,6 +554,7 @@ export function Magic() {
+@@ -508,6 +574,7 @@ export function Magic() {
    async function proceed() {
      if (!target || !plan || !result || busy) return
      revoke()
@@ -973,7 +968,7 @@ index 03f5ec8..9eb6c02 100644
      if (automatic && route && prefs)
        grant.current = authorize(scope, goal, route, prefs)
      const task = new AbortController()
-@@ -508,12 +576,15 @@ export function Magic() {
+@@ -529,12 +596,15 @@ export function Magic() {
        )
        if (task.signal.aborted) return
        if (stale.some(Boolean)) {
@@ -990,7 +985,7 @@ index 03f5ec8..9eb6c02 100644
        if (!task.signal.aborted) setError(c.error)
      } finally {
        setBusy(false)
-@@ -529,14 +600,35 @@ export function Magic() {
+@@ -550,14 +620,35 @@ export function Magic() {
        return
      const task = new AbortController()
      const { leg } = pending
@@ -1026,7 +1021,7 @@ index 03f5ec8..9eb6c02 100644
          const entry: Pending =
            settled === 'failed'
              ? { ...pending, id: crypto.randomUUID(), phase: 'failed' }
-@@ -552,7 +644,9 @@ export function Magic() {
+@@ -573,7 +664,9 @@ export function Magic() {
          update(entry)
          if (entry.phase === 'replan') resume(entry)
        })
@@ -1076,98 +1071,6 @@ index 895b53c..43c2d02 100644
          onSuccess: result => {
            if (!('txs' in result) || !locked.leg) {
              fail()
-diff --git a/core/ui/vault/swap/magic/invoice.ts b/core/ui/vault/swap/magic/invoice.ts
-index 6e8472f..fed4b6b 100644
---- a/core/ui/vault/swap/magic/invoice.ts
-+++ b/core/ui/vault/swap/magic/invoice.ts
-@@ -112,10 +112,23 @@ function only<T>(items: T[]) {
-   return items[0]
- }
- 
--function extract(page: Snapshot, qr: string[], coins: AccountCoin[]) {
-+type InvoiceIssue =
-+  | 'ambiguous'
-+  | 'filtered'
-+  | 'network-unclear'
-+  | 'asset-unavailable'
-+  | 'amount-unclear'
-+  | 'invalid-recipient'
-+type OnIssue = (issue: InvoiceIssue) => void
-+function extract(
-+  page: Snapshot,
-+  qr: string[],
-+  coins: AccountCoin[],
-+  issue: OnIssue
-+) {
-   const requests = [...page.links]
-   const addresses: string[] = []
--  if (qr.length > 1) return
-+  if (qr.length > 1) return issue('ambiguous')
-   for (const code of qr) {
-     if (code.includes(':')) requests.push(code)
-     else if (code.match(addressPattern)?.[0] === code) addresses.push(code)
-@@ -147,7 +160,8 @@ function extract(page: Snapshot, qr: string[], coins: AccountCoin[]) {
-   addresses.push(...matches)
-   if (request) addresses.push(request.address)
-   const address = addresses[0]
--  if (!address || addresses.some(a => !sameId(a, address))) return
-+  if (!address || addresses.some(a => !sameId(a, address)))
-+    return issue('invalid-recipient')
-   if (/[a-z0-9]{4,}(?:…|\.{2,})[a-z0-9]{2,}/i.test(text)) return
-   const body = text
-     .replace(addressPattern, ' ')
-@@ -187,15 +201,16 @@ function extract(page: Snapshot, qr: string[], coins: AccountCoin[]) {
-     forbidden.has(chain) ||
-     (/\berc-?20\b/i.test(body) && chain !== Chain.Ethereum)
-   )
--    return
--  if (!request && !ticker) return
-+    return issue('network-unclear')
-+  if (!request && !ticker) return issue('asset-unavailable')
-   const candidates = coins.filter(
-     c =>
-       c.chain === chain &&
-       (!ticker || c.ticker.toUpperCase() === ticker) &&
-       (!request || sameId(c.id, request.id))
-   )
--  if (candidates.length !== 1) return
-+  if (candidates.length !== 1)
-+    return issue(candidates.length ? 'ambiguous' : 'asset-unavailable')
-   const coin = candidates[0]
-   const trusted = [chainFeeCoin[chain], ...knownTokens[chain]].filter(
-     a =>
-@@ -264,7 +279,7 @@ function extract(page: Snapshot, qr: string[], coins: AccountCoin[]) {
-       /minimum|maximum|\bfee\b|balance|баланс|миним|комисс|≈/i.test(body) &&
-       !explicit)
-   )
--    return
-+    return issue('amount-unclear')
-   if (matches.length && numbers.length) {
-     const near = rows.filter(
-       row =>
-@@ -287,11 +302,18 @@ function extract(page: Snapshot, qr: string[], coins: AccountCoin[]) {
- export function detectInvoice(
-   page: Snapshot,
-   qr: string[],
--  coins: AccountCoin[]
-+  coins: AccountCoin[],
-+  onIssue?: OnIssue
- ) {
-+  let reason: InvoiceIssue = 'filtered'
-   try {
--    return extract(page, qr, coins)
--  } catch {
--    return undefined
-+    const match = extract(page, qr, coins, code => {
-+      reason = code
-+    })
-+    if (match) return match
-+  } catch (error) {
-+    if (error instanceof Error && error.message === 'ambiguous')
-+      reason = 'ambiguous'
-   }
-+  onIssue?.(reason)
- }
 diff --git a/core/ui/vault/swap/magic/portfolio.ts b/core/ui/vault/swap/magic/portfolio.ts
 index 660c183..361af44 100644
 --- a/core/ui/vault/swap/magic/portfolio.ts
@@ -1233,14 +1136,14 @@ index 660c183..361af44 100644
        const best = result.ranked.find(
          c => c.quote.safetyFingerprint === result.best.safetyFingerprint
 diff --git a/core/ui/vault/swap/magic/scanInvoice.ts b/core/ui/vault/swap/magic/scanInvoice.ts
-index b4c3130..eb34b5c 100644
+index c250c5e..c5b1542 100644
 --- a/core/ui/vault/swap/magic/scanInvoice.ts
 +++ b/core/ui/vault/swap/magic/scanInvoice.ts
 @@ -1,5 +1,6 @@
  import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
  
 +import { record } from '../../../forgeDiagnostics'
- import { detectInvoice } from './invoice'
+ import { detectInvoice, InvoiceIssue } from './invoice'
  import type { Snapshot } from './invoiceText'
  import type { Goal } from './session'
 @@ -12,18 +13,34 @@ async function invoiceTab(source?: Source) {
@@ -1319,7 +1222,7 @@ index b4c3130..eb34b5c 100644
    const [{ initZxing }, { readBarcodes }] = await Promise.all([
      import('../../../qr/utils/readQrCode'),
      import('zxing-wasm/reader'),
-@@ -90,31 +121,65 @@ export async function scanInvoice(
+@@ -91,31 +122,67 @@ export async function scanInvoice(
  ) {
    const bound = expected && 'origin' in expected ? expected : undefined
    const tab = await invoiceTab(bound)
@@ -1351,6 +1254,7 @@ index b4c3130..eb34b5c 100644
 +  }
 +  if (!first || (expected && expected.documentKey !== first.documentKey)) {
 +    record('magic.invoice', null, first ? 'document-changed' : 'no-response')
++    if (first) onIssue?.('changed')
 +    return
 +  }
    // A panel without capture permission can already accept text alone.
@@ -1374,10 +1278,11 @@ index b4c3130..eb34b5c 100644
 +      })
 +    : []
    const qr = codesFound ?? []
--  const match = detectInvoice(first, qr, coins)
-+  const match = detectInvoice(first, qr, coins, reason =>
+-  const match = detectInvoice(first, qr, coins, onIssue)
++  const match = detectInvoice(first, qr, coins, reason => {
 +    record('magic.invoice', null, reason)
-+  )
++    onIssue?.(reason)
++  })
    if (!match) return
    const last = await read()
    const current = await invoiceTab(bound)
@@ -1393,13 +1298,14 @@ index b4c3130..eb34b5c 100644
    if (
      !last ||
      current?.id !== tab.id ||
-@@ -122,16 +187,20 @@ export async function scanInvoice(
+@@ -123,16 +190,22 @@ export async function scanInvoice(
      current.url !== tab.url ||
      last.documentKey !== first.documentKey ||
      first.media !== last.media
 -  )
 +  ) {
 +    record('magic.invoice', null, 'changed')
++    onIssue?.('changed')
      return
 +  }
    const check = detectInvoice(last, qr, coins)
@@ -1411,12 +1317,13 @@ index b4c3130..eb34b5c 100644
 -  )
 +  ) {
 +    record('magic.invoice', null, 'changed')
++    onIssue?.('changed')
      return
 +  }
    const source = {
      tab: tab.id,
      documentKey: first.documentKey,
-@@ -155,6 +224,11 @@ export async function invoiceCurrent(
+@@ -156,6 +229,11 @@ export async function invoiceCurrent(
    const start = performance.now()
    const now = await scanInvoice(coins, source).catch(async (error: unknown) => {
      if (!(error instanceof RetryInvoice)) throw error

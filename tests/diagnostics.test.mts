@@ -266,3 +266,45 @@ test('payment recovery only records the outcome of the wait or top-up', async ()
     ])
   await clearDiagnostics()
 })
+
+test('checkout filters report fixed reasons without the invoice, amount or address', async () => {
+  await clearDiagnostics()
+  let text = ''
+  const previous = globalThis.chrome
+  globalThis.chrome = {
+    ...previous,
+    tabs: {
+      query: async () => [
+        {
+          id: 1,
+          windowId: 2,
+          url: 'https://private.invalid/',
+          status: 'complete',
+        },
+      ],
+      sendMessage: async () => ({
+        rows: [{ text, x: 0, y: 0 }],
+        media: false,
+        links: [],
+        documentKey: 'secret',
+      }),
+    },
+  }
+  try {
+    for (const [label, code] of [
+      ['Payment ID: 43434343', 'required-note'],
+      ['Payment processing', 'not-payable'],
+    ]) {
+      text = label + ' Send 57.35 SOL to a private address'
+      assert.equal(await scanInvoice([]), undefined)
+      const report = await diagnosticsReport()
+      assert.ok(report.includes('magic.invoice ' + code))
+      assert.doesNotMatch(
+        report + JSON.stringify(storage),
+        /private|secret|43434343|57\.35|processing/
+      )
+    }
+  } finally {
+    globalThis.chrome = previous
+  }
+})

@@ -34,6 +34,10 @@ If the button only appears after clicking the extension icon, check **Site acces
 
 You can also open **Magic** next to **Swap** in the wallet. This works for QR-only invoices too. When Magic detects a single invoice, it fills in the details and starts comparing routes. Check the network, token, recipient and amount against the invoice.
 
+If the form stays empty, keep the exact crypto amount and the full address in view on the payment tab and choose **Read invoice from tab**. This is useful after selecting a currency or waiting for the page to finish loading. Magic explains what it could not verify. Typing in the form takes priority over an unfinished read. If you opened Magic from a page button and the order changed, check the new order and click its button again.
+
+On the supported NOWPayments checkout, Magic uses the exact crypto amount alongside the estimated fiat price. It treats the numeric **Payment ID** in the order toolbar as an order number only while the checkout is waiting for a deposit. A separate instruction to include a memo, tag or reference still blocks autofill. Check the merchant's instructions before paying. The page button works in the top-level HTTPS document and does not run on a saved HTML file.
+
 **You can switch tabs after Magic fills in the invoice.** Keep the side panel and the original payment tab open. Leave the payment details in view on that page. Before each step and again before signing, Magic checks the original document, even if another tab is active.
 
 If the page is still loading or Chrome temporarily fails to take a screenshot, Magic retries the invoice check once. If payment pauses, use **Show payment tab** when offered. If you're already there, make sure the invoice is visible and choose **Recalculate** in Magic.
@@ -94,6 +98,8 @@ To compare two Magic attempts, clear the log, reload the payment page and try ag
 | --- | --- |
 | `magic.page shown` | Forge found a candidate and displayed the button. |
 | `magic.page ambiguous` or `filtered` | Multiple addresses or a safety filter prevented the suggestion. |
+| `magic.page required-note` or `magic.invoice required-note` | Check for a memo, payment ID, destination tag or reference. Magic cannot include these instructions in a transfer. |
+| `magic.page not-payable` or `magic.invoice not-payable` | The checkout may have expired, changed status or already received funds. Check the order and any recent transfers. |
 | `magic.panel clicked` then `opened` | Chrome opened the panel and Forge saved the request. |
 | `magic.invoice no-response` | Forge could not read the payment page. Check site access and return to the original tab. |
 | `magic.invoice loading-active` or `loading-background` | Chrome was still loading the original tab. This can happen while a widget loads on a visible page. |

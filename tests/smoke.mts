@@ -401,6 +401,59 @@ try {
   assert.equal(await detected.count(), 0)
   assert.equal(await magic.getByPlaceholder('0.00').inputValue(), '')
   assert.equal(await magic.locator('textarea').inputValue(), '')
+  const reread = magic.getByRole('button', { name: 'Read invoice from tab' })
+  const readAgain = async () => {
+    await invoiceTab.bringToFront()
+    await reread.evaluate(button => button.click())
+  }
+  await readAgain()
+  await expect(magic.getByRole('status')).toContainText('recipient address')
+  assert.equal(await detected.count(), 0)
+  await invoiceTab.locator('#code').evaluate(el => el.replaceChildren())
+  // Hold back a valid second read. Manual typing must win even if both
+  // reads were correct and the user stays on the same payment page.
+  await page.evaluate(() => {
+    const query = chrome.tabs.query
+    let queries = 0
+    chrome.tabs.query = async (...args) => {
+      const tabs = await query(...args)
+      if (args[0]?.active && args[0]?.currentWindow && ++queries === 2) {
+        chrome.tabs.query = query
+        await new Promise<void>(resolve => {
+          document.body.dataset.received = tabs[0]?.url?.startsWith(
+            'https://invoice.test/'
+          )
+            ? 'yes'
+            : 'no'
+          document.addEventListener('continueRead', () => resolve(), {
+            once: true,
+          })
+        })
+        setTimeout(() => {
+          document.body.dataset.delivered = 'yes'
+        }, 0)
+      }
+      return tabs
+    }
+  })
+  await readAgain()
+  await expect(page.locator('body')).toHaveAttribute('data-received', 'yes')
+  const manual = magic.getByPlaceholder('0.00')
+  await manual.fill('0.31')
+  await page.evaluate(() => document.dispatchEvent(new Event('continueRead')))
+  await expect(page.locator('body')).toHaveAttribute('data-delivered', 'yes')
+  assert.equal(await manual.inputValue(), '0.31')
+  assert.equal(await detected.count(), 0)
+  assert.equal(await reread.count(), 0)
+  await manual.fill('')
+  await readAgain()
+  await detected.waitFor()
+  assert.equal(await magic.getByPlaceholder('0.00').inputValue(), '0.2')
+  assert.equal(await magic.locator('textarea').inputValue(), recipient)
+  assert.equal(await reread.count(), 0)
+  console.log(
+    'Conflicting QR explained, original tab reread from the empty form'
+  )
   await invoiceTab.close()
   await page.bringToFront()
   await home()

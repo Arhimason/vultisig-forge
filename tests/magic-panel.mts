@@ -202,6 +202,17 @@ try {
     ])
   )
   assert.deepEqual(await inventory(), coins)
+  await page.waitForFunction(() =>
+    chrome.extension
+      .getViews()
+      .some(
+        w =>
+          w !== window &&
+          w.document.body.innerText.includes(
+            'Enable the payment network and asset'
+          )
+      )
+  )
   console.log('Disabled setting survived reload and prevented both additions')
   await page.bringToFront()
   await setAutoEnable(true)

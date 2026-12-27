@@ -410,6 +410,154 @@ const blocks = (...items: string[]) => ({
     page(text).rows.map(row => ({ ...row, group }))
   ),
 })
+
+const solPayment = [
+  'Waiting for payment',
+  'Send deposit',
+  '19 : 10',
+  'Amount',
+  '~ $10',
+  '0.16427358 SOL',
+  'Address',
+  sol,
+  'With amount',
+  'We recommend staying on this page until the payment is completed',
+  'Fixed-rate payments require the exact amount and must be sent before the timer expires',
+  'Payments below the minimum amount can’t be processed',
+  'Completed payments are non-refundable',
+].join('|')
+const solGoal = { address: sol, asset: key(coins[2]), value: '0.16427358' }
+
+test('separate fiat estimates and help text from the actual transfer amount', () => {
+  for (const fiat of ['~ $10', '≈ €10.15', '≈ 10 USD', '$10.00', '10 EUR']) {
+    const text = solPayment.replace('~ $10', fiat)
+    assert.deepEqual(read(text), solGoal, fiat)
+    assert.deepEqual(read(text, [sol]), solGoal)
+    assert.deepEqual(
+      read(text, ['solana:' + sol + '?amount=0.164273580']),
+      solGoal
+    )
+    assert.equal(read(text, ['solana:' + sol + '?amount=0.2']), undefined)
+    assert.equal(read(text, [other]), undefined)
+  }
+  assert.deepEqual(
+    read('Amount|12.5 USDC|≈ $12.50|Ethereum|Address|' + address),
+    expected
+  )
+  assert.deepEqual(
+    read('К оплате|≈ 990 RUB|12,5 USDC|Сеть: Ethereum|Адрес|' + address),
+    expected
+  )
+})
+test('fiat labels cannot turn a price into the number of tokens', () => {
+  for (const price of [
+    'Due: 10 USD',
+    'Payment $10',
+    'Amount: USD 10',
+    'Цена: 900 RUB',
+  ]) {
+    assert.deepEqual(
+      read('Pay|' + price + '|0.16427358 SOL|Address|' + sol),
+      solGoal,
+      price
+    )
+    assert.equal(read('Pay|' + price + '|SOL|Address|' + sol), undefined, price)
+  }
+  for (const prefix of [
+    'USD ',
+    'EUR ',
+    'GBP ',
+    'JPY: ',
+    'CAD ',
+    'RUB ',
+    '¥',
+    '₹',
+    '₩',
+    '₴',
+  ]) {
+    const text = 'Pay ' + prefix + '10 SOL|Address|' + sol
+    assert.equal(read(text), undefined, text)
+    assert.equal(read(text, ['solana:' + sol + '?amount=10']), undefined, text)
+  }
+})
+
+test('never infer a crypto amount from a fiat price, a minimum or a partial number', () => {
+  for (const field of [
+    'SOL',
+    '12 USD SOL',
+    '1|000 SOL',
+    '≈ 1 SOL',
+    '~1 SOL',
+    '0.2 SOL|0.3 SOL',
+    '1 SOL|Network fee: 0.1 SOL',
+    'Minimum amount|1 SOL',
+    '1 SOL|Maximum 2 SOL',
+    '1.5e-2 SOL',
+    '$1 SOL',
+    '0,123 SOL',
+    '1 SOL|0.2 USDT',
+    '1 SOL|0.2SOL',
+  ])
+    assert.equal(
+      read(solPayment.replace('0.16427358 SOL', field)),
+      undefined,
+      field
+    )
+})
+test('required instructions, stopped payments and expired clocks still block recovery', () => {
+  for (const extra of [
+    'Payment ID: 1234567890',
+    'Payment ID required',
+    'Include the payment id',
+    'memo: 123',
+    'tag: 123',
+    'Reference 555',
+    'Destination tag',
+    'Payment received',
+    'Payment completed',
+    'Payment failed',
+    'Invoice expired',
+    'Оплачен',
+    'Оплачено',
+    '00 : 00',
+    '00 : 00 : 00',
+    '00:00',
+    'Testnet',
+    other,
+  ])
+    assert.equal(read(solPayment + '|' + extra, [sol]), undefined, extra)
+  for (const clock of ['00 : 00 : 30', '12 : 00 : 00', '19:10', '19 : 10']) {
+    assert.deepEqual(read(solPayment.replace('19 : 10', clock)), solGoal)
+  }
+})
+test('compact tickers, explicit network labels and standards agree on the asset', () => {
+  assert.deepEqual(read('Send 0.16427358SOL to ' + sol), solGoal)
+  assert.deepEqual(read('К оплате|12,50USDC|Сеть: ETH|' + address), expected)
+  assert.deepEqual(
+    read('Pay 12.50 USDC Network: ETH (ERC-20) ' + address),
+    expected
+  )
+  assert.deepEqual(read('Send 3USDT on BEP 20 ' + address), bsc)
+  assert.deepEqual(read('Pay 3 USDT Network: BNB Smart Chain ' + address), bsc)
+  assert.deepEqual(read('Send 2 USDC|Network: SOL|Address: ' + sol), {
+    address: sol,
+    asset: key(spl),
+    value: '2',
+  })
+  for (const text of [
+    'Pay 3 USDT ERC20 ',
+    'Pay 3 USDT on BEP20 or ERC20 ',
+    'Pay 3 USDT Network: ETH BEP20 ',
+    'Pay 3 USDT Network: SOL BEP-20 ',
+    'Pay 3 USDT / 3 ETH BSC ',
+    'Pay 3 USDT Network: BNB Smart Chain or Polygon ',
+    'Pay 3 USDT Network: ETH or SOL ',
+    'Pay 3 USDT BSC Never send on BSC ',
+    'Pay 3 USDT Network: BNB Smart Chain Do not use BEP 20 ',
+  ])
+    assert.equal(read(text + address), undefined, text)
+})
+
 test('isolate current payment from presets, network options and old receipts', () => {
   const snapshot = blocks(
     'Balance 148 coins|USDT Polygon|Choose 5 USDT or 10 USDT',
@@ -589,4 +737,232 @@ test('a verified click prepares only the missing network and payment asset', asy
   } finally {
     delete globalThis.chrome
   }
+})
+
+test('a status is not a future checkout step without a verified waiting state', () => {
+  for (const status of [
+    'Waiting for payment|Processing payment|Success!',
+    'Payment status: Processing',
+    'Payment status: Successful',
+    'Status: Confirmed',
+    'Status:Processing',
+    'Processing…',
+    'В обработке',
+    'Amount received: 0.01',
+    'Payment processing',
+    'Payment is processing',
+    'Payment pending confirmation',
+    'Transaction confirmed',
+    'Transaction pending',
+    'Waiting for confirmations',
+    'Underpaid',
+    'Overpaid',
+    'Payment refunded',
+    'Ожидание подтверждений',
+    'Платёж получен',
+    'Платёж обрабатывается',
+  ])
+    assert.equal(read(status + '|' + solPayment), undefined, status)
+  const card = blocks(solPayment)
+  assert.deepEqual(
+    detectInvoice(
+      {
+        ...card,
+        rows: [...card.rows, ...page('Payment processing features').rows],
+      },
+      [sol],
+      coins
+    ),
+    solGoal
+  )
+  for (const note of ['Payment received', '00 : 00', 'Expired']) {
+    const rows = [...page(note).rows, ...card.rows]
+    assert.equal(detectInvoice({ ...card, rows }, [sol], coins), undefined)
+  }
+  assert.equal(
+    detectInvoice(
+      { ...page(solPayment), blocked: 'not-payable' },
+      ['solana:' + sol + '?amount=1'],
+      coins
+    ),
+    undefined
+  )
+})
+test('prices, estimates, alternative assets and required comments are not instructions to send', () => {
+  for (const text of [
+    '1 SOL = 10 USD',
+    'Approx. 1 SOL',
+    'Pay approximately 1 SOL',
+    'Send 2 SOL to receive 1 ABC',
+    'Pay 1 SOL or 3 ABC',
+    'Pay 1 SOL or 100 USD',
+    'Pay 1 SOL|MemoID: 42',
+    'Pay 1 SOL|Required comment',
+    'Pay 1 SOL|Код платежа',
+    'Pay 1.0 USDTe on BSC USDT',
+    'Amount|1.5 USD|SOL',
+  ])
+    assert.equal(read(text + '|Address|' + sol), undefined, text)
+  assert.equal(
+    read('Send 3 USDT Do not use network: BSC ' + address),
+    undefined
+  )
+  assert.deepEqual(read('Payment|Amount: ≈ $9.50|0.005 BTC|Address: ' + btc), {
+    address: btc,
+    asset: key(bitcoin),
+    value: '0.005',
+  })
+  assert.deepEqual(read('Send 0.16427358 SOL (≈ $10) ' + sol), solGoal)
+  assert.deepEqual(read('Pay 12.5 USDC Network:ETH ' + address), expected)
+  assert.deepEqual(
+    read('Solana payment|solana:' + sol + '?amount=0.16427358'),
+    solGoal
+  )
+  assert.deepEqual(read(uri), expected)
+})
+test('the original button must still refer to the same invoice even for an enabled asset', async () => {
+  const click = { tab: 1, documentKey: 'one', ticket: 'original' }
+  let changesAfter = 0
+  const issues = []
+  const scan = () =>
+    scanInvoice(coins, click, undefined, issue => issues.push(issue))
+  globalThis.chrome = {
+    tabs: {
+      query: async () => [
+        { id: 1, windowId: 1, url: 'https://invoice.test', status: 'complete' },
+      ],
+      sendMessage: async () => ({
+        ...page(invoice),
+        ticket: changesAfter-- > 0 ? 'original' : 'other',
+      }),
+    },
+  }
+  try {
+    assert.equal(await scan(), undefined)
+    changesAfter = 1
+    assert.equal(await scan(), undefined)
+    assert.deepEqual(issues, ['changed', 'changed'])
+    changesAfter = 2
+    assert.equal((await scan())?.address, address)
+    assert.equal((await scanInvoice(coins))?.address, address)
+  } finally {
+    delete globalThis.chrome
+  }
+})
+
+test('a unit price, range, pair or derivative must not become the amount or asset', () => {
+  const rate = 'Rate: 1 SOL = 75 USD'
+  assert.deepEqual(read(solPayment + '|' + rate), solGoal)
+  for (const text of [
+    rate,
+    'Amount|5|' + rate,
+    '0.5 SOL|Rate: 1 USDC = $1',
+    '1 SOL/USD',
+    '1 SOL.e',
+    '1 SOL-USD',
+    '1 SOL per month',
+    '1 SOL per week',
+    '1 SOL / day',
+    'Rate: 1 SOL ≈ $100',
+    'Rate:|1 SOL|=|$100',
+    '1 SOL =|100 USD',
+    'Up to 2 SOL',
+    'At least 2 SOL',
+    '< 2 SOL',
+    '1.25 SOL USD',
+    'Amount|1.25|CAD|SOL',
+    'Amount|1.0 abc|Currency: SOL',
+    '1_234 SOL',
+    '1/2 SOL',
+    '2×0.25 SOL',
+    '1–2 SOL',
+    '1 – 2 SOL',
+    '1 to 2 SOL',
+    'SOL: 1 – 2',
+    'SOL: 1 to 2',
+    'SOL: 1-2',
+    '1 SOL|Do NOT send SOL',
+    '1 SOL|Extra ID',
+    '1 SOL|Destination ID',
+    '1 SOL|Message required',
+    '1 SOL|Include this code',
+  ])
+    assert.equal(read('Deposit|' + text + '|Address|' + sol), undefined, text)
+  for (const text of [
+    '3 USDC.e|Network: Ethereum',
+    '3 USDT.e on BSC',
+    '1.0usdte on BSC USDT',
+    '1.0 usdte on BSC USDT',
+    '3 USDT|Do not send USDT on BSC',
+    '3 USDT|Never send to the BSC network',
+    '3 USDT|Do NOT send via the BSC network',
+    '3 USDT|Do not send to an address on BSC',
+    '3 USDT|Network: BSC|Not BEP20',
+  ])
+    assert.equal(read('Pay ' + text + ' ' + address), undefined, text)
+})
+test('never parse either half of a decimal split across unrelated fields', () => {
+  for (const fragment of [
+    '0.|0125 SOL',
+    '0|.|0125 SOL',
+    '2,|021 SOL',
+    '2|,|021 SOL',
+    'SOL: 1|.50',
+    'SOL: 1.|50',
+    '0.|125SOL',
+    '1,|234|.|50 SOL',
+  ]) {
+    const text = 'Deposit|' + fragment + '|Address|' + sol
+    assert.equal(read(text), undefined, fragment)
+    assert.equal(
+      read(text, ['solana:' + sol + '?amount=125']),
+      undefined,
+      fragment
+    )
+  }
+})
+test('completed, in-progress and expired status variants invalidate a QR too', () => {
+  const qr = 'solana:' + sol + '?amount=0.5'
+  for (const status of [
+    'You received',
+    'Processing payment',
+    'Payment|Processing',
+    'Payment|Received',
+    'Paid in part',
+    'Payment in progress',
+    'Payment detected',
+    'Awaiting blockchain confirmations',
+    'Expires in 0:00',
+    'Платёж выполнен',
+    'Платёж принят',
+    'Pago confirmado',
+    'Pagamento recebido',
+  ])
+    assert.equal(
+      read(status + '|0.5 SOL|Address|' + sol, [qr]),
+      undefined,
+      status
+    )
+})
+test('amount and token fields can be separate and network aliases need a label', () => {
+  for (const text of [
+    'Amount|3|Currency|USDT|Network|BSC|Address',
+    'Coin|USDT|Network|BSC|Amount|3|Address',
+    'Pay 3 USDT-BEP20',
+    'Send 3USDT on BNB Chain',
+    'Valor|3 USDT|Rede BSC|Endereço',
+    'Importe|3 USDT|Red BSC|Dirección',
+  ])
+    assert.deepEqual(read(text + '|' + address), bsc, text)
+  for (const text of [
+    'Pay 3 USDT ETH',
+    'Pay 3 USDT TRX',
+    'Pay 3 USDT SOL',
+    'Importe|3 USDT|No usar BSC|Dirección',
+    'Valor|3 USDT|Não envie em BSC|Endereço',
+  ])
+    assert.equal(read(text + '|' + address), undefined, text)
+  assert.deepEqual(read('Переведите 0.16427358 SOL на кошелёк ' + sol), solGoal)
+  assert.deepEqual(read('Pay SOL: 0.16427358|' + sol), solGoal)
+  assert.deepEqual(read('Amount|≈|$10.00|0.16427358 SOL|' + sol), solGoal)
 })
