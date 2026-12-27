@@ -236,9 +236,11 @@ function mount(
   refresh = vi.fn(async () => ({ keysign: { new: true } }))
 ) {
   const controller = new AbortController()
+  const onPrompt = vi.fn()
   const value = auto
     ? {
         signal: controller.signal,
+        onPrompt,
         cancel: () => controller.abort(),
         remember: true,
       }
@@ -259,7 +261,12 @@ function mount(
   const { rerender } = render(view(false))
   expect(cache).not.toHaveBeenCalled()
   rerender(view(true))
-  return { controller, refresh, renderAgain: () => rerender(view(true)) }
+  return {
+    controller,
+    onPrompt,
+    refresh,
+    renderAgain: () => rerender(view(true)),
+  }
 }
 it('does not initiate Fast Sign outside an authorized review', async () => {
   cache.mockResolvedValue('fixture')
@@ -270,9 +277,11 @@ it('does not initiate Fast Sign outside an authorized review', async () => {
   expect((await screen.findByRole('checkbox')).checked).toBe(false)
 })
 it('defaults to remember, cancel disarms the route', async () => {
-  const { controller, renderAgain } = mount()
+  const { controller, onPrompt, renderAgain } = mount()
   await waitFor(() => expect(screen.getByRole('checkbox').checked).toBe(true))
+  await waitFor(() => expect(onPrompt).toHaveBeenLastCalledWith(true))
   fireEvent.click(screen.getByText('cancel'))
+  expect(onPrompt).toHaveBeenLastCalledWith(false)
   renderAgain()
   expect(controller.signal.aborted).toBe(true)
   expect(screen.queryByRole('checkbox')).toBeNull()
@@ -280,9 +289,10 @@ it('defaults to remember, cancel disarms the route', async () => {
 })
 it('cached credential triggers a single refresh and uses only the rebuilt payload', async () => {
   cache.mockResolvedValue('fixture')
-  const { refresh, renderAgain } = mount()
+  const { refresh, onPrompt, renderAgain } = mount()
   await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1))
   renderAgain()
+  expect(onPrompt).not.toHaveBeenCalled()
   expect(refresh).toHaveBeenCalledTimes(1)
   expect(navigate.mock.calls[0][0].state.keysignPayload.keysign.new).toBe(true)
 })

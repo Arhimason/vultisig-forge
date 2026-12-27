@@ -105,18 +105,18 @@ index ff9e944..cbe5b67 100644
      })
    })
 diff --git a/clients/extension/src/content/magicButton.ts b/clients/extension/src/content/magicButton.ts
-index 921218f..044a316 100644
+index bbdfc58..450e80f 100644
 --- a/clients/extension/src/content/magicButton.ts
 +++ b/clients/extension/src/content/magicButton.ts
-@@ -211,7 +211,7 @@ export function magicButton(
-     const phase = button.dataset.phase
-     if (phase === 'ready' || phase === 'error') setPhase('opening')
+@@ -324,7 +324,7 @@ export function magicButton(
+       }, 8000)
+     }
      void chrome.runtime
 -      .sendMessage('forge.magic.open:' + documentKey)
 +      .sendMessage('forge.magic.open:' + documentKey + ':' + ticket)
+       .catch(() => false)
        .then(ok => {
-         if (ticket === previous && button.dataset.phase === 'opening')
-           setPhase(ok ? 'ready' : 'error')
+         if (!ok && ticket === previous && button.dataset.phase === 'opening')
 diff --git a/core/ui/forgeDiagnostics.ts b/core/ui/forgeDiagnostics.ts
 index abc42ff..2b5b0e0 100644
 --- a/core/ui/forgeDiagnostics.ts
@@ -175,7 +175,7 @@ index ff7c36d..b5cd536 100644
          toCoin?: CoinKey
          fromAmount?: bigint
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index 64419bf..577aa71 100644
+index f1b0cf3..194c83d 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
 @@ -10,6 +10,7 @@ import { getColor } from '@lib/ui/theme/getters'
@@ -213,7 +213,16 @@ index 64419bf..577aa71 100644
    const scope = 'forge.magic.' + getVaultId(vault)
    const coins = usePortfolioVaultCoins().filter(
      coin => !coin.isHidden && coin.address
-@@ -195,13 +202,35 @@ export function Magic() {
+@@ -187,7 +194,7 @@ export function Magic() {
+     id: string
+     phase: 'review' | 'paused'
+   }>()
+-  const source = goal.source
++  const source = goal.source ?? (hint ? magicSource : undefined)
+   const tab = source?.tab
+   const ticket = source?.ticket
+   const port = useRef<chrome.runtime.Port | undefined>(undefined)
+@@ -244,13 +251,35 @@ export function Magic() {
        issue = reason
      }
      record('magic.invoice', null, 'waiting')
@@ -253,7 +262,7 @@ index 64419bf..577aa71 100644
      if (
        !coin ||
        validateSendReceiver({
-@@ -215,13 +244,40 @@ export function Magic() {
+@@ -264,13 +293,40 @@ export function Magic() {
        record('magic.invoice', coin?.chain ?? null, 'invalid-recipient')
        return explain('invalid-recipient')
      }
@@ -295,7 +304,7 @@ index 64419bf..577aa71 100644
      const task = new AbortController()
      void scan(task.signal).catch(error => {
        if (!task.signal.aborted)
-@@ -230,13 +286,13 @@ export function Magic() {
+@@ -279,13 +335,13 @@ export function Magic() {
          setHint('unavailable')
      })
      return () => task.abort()
@@ -312,7 +321,7 @@ index 64419bf..577aa71 100644
    function touch() {
      setHint(undefined)
      touched.current = true
-@@ -737,6 +793,7 @@ export function Magic() {
+@@ -788,6 +844,7 @@ export function Magic() {
          {loaded &&
            !pending &&
            !busy &&

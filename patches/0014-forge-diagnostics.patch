@@ -216,10 +216,10 @@ index 7d80379..ff9e944 100644
      function onChange(changes: Record<string, chrome.storage.StorageChange>) {
        if (changes[key]?.newValue) void consume()
 diff --git a/clients/extension/src/content/magicButton.ts b/clients/extension/src/content/magicButton.ts
-index 0311def..921218f 100644
+index 7c8f83e..bbdfc58 100644
 --- a/clients/extension/src/content/magicButton.ts
 +++ b/clients/extension/src/content/magicButton.ts
-@@ -110,6 +110,15 @@ export function magicButton(
+@@ -205,6 +205,15 @@ export function magicButton(
    let enabled = false
    let timer: number | undefined
    let retries = 0
@@ -234,9 +234,9 @@ index 0311def..921218f 100644
 +  }
    function remove() {
      host.remove()
-     identity = ''
-@@ -140,6 +149,20 @@ export function magicButton(
-     const page = snapshot ?? read(elements, links)
+     // Invalidate click authority immediately. A matching card may reappear
+@@ -246,6 +255,20 @@ export function magicButton(
+     }
      const found = page && suggestion(page, elements, links[0])
      if (!found || typeof found === 'string') {
 +      if (
@@ -256,23 +256,23 @@ index 0311def..921218f 100644
        // Overlays and Web Animations can hide a bill without mutating the DOM.
        if (timer === undefined && retries < 2) {
          retries++
-@@ -151,6 +174,7 @@ export function magicButton(
+@@ -257,6 +280,7 @@ export function magicButton(
+       reset()
        identity = found.identity
-       ticket = crypto.randomUUID()
        setPhase('ready')
 +      report('shown')
      }
+     ticket ??= crypto.randomUUID()
      // Keep the button outside copy controls and horizontal input groups.
-     let target =
-@@ -183,7 +207,7 @@ export function magicButton(
+@@ -290,7 +314,7 @@ export function magicButton(
      if (!event.isTrusted || button.disabled) return
      const previous = ticket
      const documentKey = refresh()
 -    if (!documentKey || ticket !== previous) return
 +    if (!documentKey || ticket !== previous) return report('changed')
-     const phase = button.dataset.phase
-     if (phase === 'ready' || phase === 'error') setPhase('opening')
-     void chrome.runtime
+     if (!task && !view) {
+       setPhase('opening')
+       window.clearTimeout(timeout)
 diff --git a/clients/extension/src/navigation/views/ExtensionSettingsView.tsx b/clients/extension/src/navigation/views/ExtensionSettingsView.tsx
 index d8513a3..1bbc2af 100644
 --- a/clients/extension/src/navigation/views/ExtensionSettingsView.tsx
@@ -1033,7 +1033,7 @@ index 91bf5d4..64419bf 100644
        })
      return () => task.abort()
 diff --git a/core/ui/vault/swap/magic/Review.tsx b/core/ui/vault/swap/magic/Review.tsx
-index 895b53c..43c2d02 100644
+index 9f1334f..d0154ad 100644
 --- a/core/ui/vault/swap/magic/Review.tsx
 +++ b/core/ui/vault/swap/magic/Review.tsx
 @@ -9,6 +9,7 @@ import { getRecordUnionValue } from '@vultisig/lib-utils/record/union/getRecordU
@@ -1044,27 +1044,27 @@ index 895b53c..43c2d02 100644
  import { KeysignActionProvider } from '../../../mpc/keysign/action/KeysignActionProvider'
  import { KeysignMutationListenerProvider } from '../../../mpc/keysign/action/state/keysignMutationListener'
  import { getKeysignFeeAmount } from '../../../mpc/keysign/fee/tronMemoFee'
-@@ -207,7 +208,14 @@ function Sign({
+@@ -211,7 +212,12 @@ function Sign({
        if (automatic?.signal.aborted) throw Error()
        setLocked(signing)
      }
--    void claim().catch(() => block(true))
+-    void claim().catch(() => {
 +    void claim().catch(error => {
 +      record(
 +        'review',
 +        entry.leg.from.chain,
 +        hasCurrentQuotes(steps) ? failureCode(error) : 'quote-stale'
 +      )
-+      block(true)
-+    })
-   }, [
-     entry,
-     keysignPayload,
-@@ -227,6 +235,10 @@ function Sign({
+       onStep?.('paused')
+       block(true)
+     })
+@@ -235,7 +241,11 @@ function Sign({
    return (
      <KeysignMutationListenerProvider
        value={{
+-        onError: () => onStep?.('paused'),
 +        onError: error => {
++          onStep?.('paused')
 +          if (error.name !== 'BroadcastError')
 +            record('sign', entry.leg.from.chain, failureCode(error))
 +        },

@@ -50,10 +50,10 @@ index 7317821..c3eafb9 100644
  import { initExtensionBackground } from './common'
 diff --git a/clients/extension/src/background/magicPanel.ts b/clients/extension/src/background/magicPanel.ts
 new file mode 100644
-index 0000000..0fce9bd
+index 0000000..235f705
 --- /dev/null
 +++ b/clients/extension/src/background/magicPanel.ts
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,104 @@
 +import type { Pending } from '@core/ui/vault/swap/magic/session'
 +
 +// A primitive message cannot be relayed by the inpage provider's object bridge.
@@ -108,23 +108,28 @@ index 0000000..0fce9bd
 +    if (!key.startsWith('forge.magic.')) continue
 +    const next = isTask(change.newValue) ? change.newValue : undefined
 +    const previous = isTask(change.oldValue) ? change.oldValue : undefined
-+    const source = (next ?? previous)?.goal.source
-+    if (!source?.ticket) continue
-+    const phase =
-+      next?.phase === 'waiting'
-+        ? next.leg?.credit
-+          ? 'swap'
-+          : 'confirming'
-+        : next?.phase === 'signing' || next?.phase === 'review'
-+          ? 'approve'
-+          : next?.phase === 'done'
-+            ? 'done'
-+            : next?.phase === 'failed'
-+              ? 'failed'
-+              : 'ready'
-+    void chrome.tabs
-+      .sendMessage(source.tab, { ticket: source.ticket, phase }, { frameId: 0 })
-+      .catch(() => undefined)
++    const send = (task: Pending | undefined, phase: string) => {
++      const source = task?.goal.source
++      if (!source?.ticket) return
++      void chrome.tabs
++        .sendMessage(
++          source.tab,
++          { ticket: source.ticket, phase },
++          { frameId: 0 }
++        )
++        .catch(() => undefined)
++    }
++    if (previous?.goal.source?.ticket !== next?.goal.source?.ticket)
++      send(previous, 'ready')
++    if (next)
++      send(
++        next,
++        next.phase === 'waiting'
++          ? next.leg?.credit
++            ? 'swap'
++            : 'confirming'
++          : next.phase
++      )
 +  }
 +})
 +
@@ -292,10 +297,10 @@ index 0000000..7d80379
 +}
 diff --git a/clients/extension/src/content/invoice.ts b/clients/extension/src/content/invoice.ts
 new file mode 100644
-index 0000000..b119c84
+index 0000000..8a674d3
 --- /dev/null
 +++ b/clients/extension/src/content/invoice.ts
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,293 @@
 +import {
 +  addressPattern,
 +  directionControls,
@@ -319,6 +324,30 @@ index 0000000..b119c84
 +  const order = toolbar?.textContent
 +    ?.trim()
 +    .match(/^Payment ID:\s*(\d{1,24})$/i)?.[1]
++  // Only the active step on this checkout can supply a merchant status.
++  // It never produces payment details or a clickable ticket.
++  const step = steps[0]
++  if (
++    cards.length === 1 &&
++    controls.length === 1 &&
++    order &&
++    steps.length === 1 &&
++    !step.matches('.transaction-status__item_waiting') &&
++    !step.closest('[hidden],[aria-hidden="true"]') &&
++    step.checkVisibility({ opacityProperty: true, visibilityProperty: true })
++  ) {
++    const text = step.textContent?.trim()
++    if (
++      step.matches('.transaction-status__item_finished') &&
++      /^Success!(?: 🎉)?$/.test(text ?? '')
++    )
++      return { blocked: true, order, step, receipt: 'paid' as const }
++    if (
++      step.matches('.transaction-status__item_confirming') &&
++      text === 'Processing payment'
++    )
++      return { blocked: true, order, step, receipt: 'processing' as const }
++  }
 +  if (
 +    cards.length !== 1 ||
 +    controls.length > 1 ||
@@ -356,21 +385,30 @@ index 0000000..b119c84
 +  let url = location.href
 +  let order: string | undefined
 +  let documentKey = crypto.randomUUID()
-+  function read(elements: Element[], links: Element[]): Snapshot | undefined {
++  let receipt: 'paid' | 'processing' | undefined
++  function read(elements: Element[], links: Element[]) {
 +    const checkout = nowPayments()
-+    if (url !== location.href || order !== checkout?.order) {
++    if (
++      url !== location.href ||
++      order !== checkout?.order ||
++      receipt !== checkout?.receipt
++    ) {
++      receipt = checkout?.receipt
 +      order = checkout?.order
 +      url = location.href
 +      documentKey = crypto.randomUUID()
 +    }
-+    if (checkout?.blocked)
++    if (checkout?.blocked) {
++      if (checkout.step) elements.push(checkout.step)
 +      return {
++        receipt,
 +        documentKey,
 +        rows: [],
 +        links: [],
 +        media: false,
-+        blocked: 'not-payable',
++        blocked: 'not-payable' as const,
 +      }
++    }
 +    return snapshot(documentKey, elements, links, checkout?.ignored)
 +  }
 +  const badge = magicButton(read)
@@ -558,10 +596,10 @@ index 0000000..b119c84
 +}
 diff --git a/clients/extension/src/content/magicButton.css b/clients/extension/src/content/magicButton.css
 new file mode 100644
-index 0000000..85ec74c
+index 0000000..fb283ed
 --- /dev/null
 +++ b/clients/extension/src/content/magicButton.css
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,103 @@
 +:host {
 +  all: initial !important;
 +  display: block !important;
@@ -574,6 +612,7 @@ index 0000000..85ec74c
 +  align-items: center;
 +  justify-content: center;
 +  gap: 10px;
++  overflow-wrap: anywhere;
 +  box-sizing: border-box;
 +  width: 100%;
 +  min-height: 54px;
@@ -590,6 +629,7 @@ index 0000000..85ec74c
 +    sans-serif;
 +  cursor: pointer;
 +  transition:
++    background-color 0.18s,
 +    filter 0.18s,
 +    transform 0.18s;
 +}
@@ -615,26 +655,34 @@ index 0000000..85ec74c
 +button:disabled {
 +  cursor: default;
 +}
-+button[data-phase='done'] {
++button:is([data-phase='done'], [data-phase='paid']) {
 +  background: #107859;
 +}
-+button[data-phase='done']::before {
++button:is([data-phase='done'], [data-phase='paid'])::before {
 +  content: '✓';
 +}
-+button[data-phase='done']::after {
++button:disabled::after {
 +  display: none;
++}
++button:is(
++  [data-phase='approve'],
++  [data-phase='attention'],
++  [data-phase='paused']
++) {
++  background: #93500b;
++}
++button:is([data-phase='attention'], [data-phase='paused'])::before {
++  content: '!';
 +}
 +button[data-phase='failed'] {
 +  background: #ab364e;
 +}
-+button[data-phase='confirming'] {
++button[data-busy] {
 +  background: #2359c7;
++  cursor: progress;
 +}
-+button:is(
-+    [data-phase='opening'],
-+    [data-phase='swap'],
-+    [data-phase='confirming']
-+  )::before {
++button[data-busy]::before {
++  flex: none;
 +  content: '';
 +  border: 2px solid #ffffff55;
 +  border-top-color: white;
@@ -657,10 +705,10 @@ index 0000000..85ec74c
 +}
 diff --git a/clients/extension/src/content/magicButton.ts b/clients/extension/src/content/magicButton.ts
 new file mode 100644
-index 0000000..0311def
+index 0000000..7c8f83e
 --- /dev/null
 +++ b/clients/extension/src/content/magicButton.ts
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,402 @@
 +import {
 +  amountLabel,
 +  intent,
@@ -675,7 +723,18 @@ index 0000000..0311def
 +
 +const en = {
 +  ready: 'Pay with Magic',
++  reading: 'Reading invoice…',
++  search: 'Finding a route…',
++  route: 'Review route in Magic',
++  review: 'Checking payment…',
++  automatic: 'Auto Fast Sign…',
 +  approve: 'Confirm in Magic',
++  signing: 'Signing…',
++  replan: 'Updating route…',
++  paused: 'Paused · Check Magic',
++  attention: 'Check Magic',
++  processing: 'NOWPayments processing…',
++  paid: 'Paid · NOWPayments',
 +  swap: 'Swapping…',
 +  confirming: 'Confirming…',
 +  done: 'Transfer confirmed',
@@ -685,7 +744,18 @@ index 0000000..0311def
 +}
 +const ru: typeof en = {
 +  ready: 'Оплатить через Magic',
++  reading: 'Считываем счёт…',
++  search: 'Ищем маршрут…',
++  route: 'Маршрут готов',
++  review: 'Проверяем платёж…',
++  automatic: 'Автоподпись…',
 +  approve: 'Подтвердите в Magic',
++  signing: 'Подписываем…',
++  replan: 'Обновляем маршрут…',
++  paused: 'Пауза · Проверьте Magic',
++  attention: 'Проверьте Magic',
++  processing: 'Обработка · NOWPayments',
++  paid: 'Оплачено · NOWPayments',
 +  swap: 'Обмен…',
 +  confirming: 'Ждём подтверждения…',
 +  done: 'Перевод подтверждён',
@@ -751,7 +821,10 @@ index 0000000..0311def
 +}
 +
 +export function magicButton(
-+  read: (elements: Element[], links: Element[]) => Snapshot | undefined
++  read: (
++    elements: Element[],
++    links: Element[]
++  ) => (Snapshot & { receipt?: 'paid' | 'processing' }) | undefined
 +) {
 +  const labels = chrome.i18n.getUILanguage().startsWith('ru') ? ru : en
 +  const host = document.createElement('span')
@@ -763,23 +836,95 @@ index 0000000..0311def
 +  sheet.replaceSync(styles)
 +  root.adoptedStyleSheets = [sheet]
 +  root.append(button)
++  button.setAttribute('aria-live', 'polite')
 +  const setPhase = (phase: Phase) => {
++    if (button.dataset.phase === phase) return
 +    button.dataset.phase = phase
 +    button.textContent = labels[phase]
-+    button.disabled = phase === 'opening' || phase === 'done'
++    button.setAttribute('aria-label', labels[phase])
++    button.toggleAttribute(
++      'data-busy',
++      [
++        'opening',
++        'reading',
++        'search',
++        'review',
++        'automatic',
++        'signing',
++        'swap',
++        'confirming',
++        'replan',
++        'processing',
++      ].includes(phase)
++    )
++    button.disabled = ['opening', 'done', 'processing', 'paid'].includes(phase)
 +  }
 +  let identity = ''
 +  let ticket: string | undefined
++  let statusTicket: string | undefined
++  let task: Phase | undefined
++  let view: Phase | undefined
++  let panel: chrome.runtime.Port | undefined
++  let timeout: number | undefined
++  function reset() {
++    identity = ''
++    ticket = statusTicket = undefined
++    task = view = undefined
++    panel = undefined
++    window.clearTimeout(timeout)
++  }
++  function render() {
++    if (task === 'done' || task === 'failed') return setPhase(task)
++    if (view === 'paused') return setPhase(view)
++    if (
++      task === 'review' &&
++      (view === 'approve' ||
++        view === 'automatic' ||
++        view === 'replan' ||
++        view === 'attention')
++    )
++      return setPhase(view)
++    setPhase(task ?? view ?? 'ready')
++  }
++  chrome.runtime.onConnect.addListener(port => {
++    if (
++      port.sender?.id !== chrome.runtime.id ||
++      port.sender.url?.split(/[?#]/)[0] !==
++        chrome.runtime.getURL('index.html') ||
++      !port.name.startsWith('forge.magic.')
++    )
++      return
++    const id = port.name.slice('forge.magic.'.length)
++    if (!id || (id !== ticket && id !== statusTicket)) return
++    panel = port
++    statusTicket = id
++    port.onMessage.addListener((phase: Phase) => {
++      if (port !== panel || !Object.keys(labels).includes(phase)) return
++      if (phase === 'done') task = phase
++      view = phase
++      render()
++    })
++    port.onDisconnect.addListener(() => {
++      if (port !== panel) return
++      panel = undefined
++      view = undefined
++      if (task === 'review' || task === 'replan' || task === 'signing')
++        setPhase('paused')
++      else render()
++    })
++  })
 +  let enabled = false
 +  let timer: number | undefined
 +  let retries = 0
 +  function remove() {
 +    host.remove()
-+    identity = ''
++    // Invalidate click authority immediately. A matching card may reappear
++    // after a scroll or layout change and recover its display only.
++    if (button.dataset.phase === 'opening') setPhase('attention')
 +    ticket = undefined
 +  }
 +  function refresh(
-+    snapshot?: Snapshot,
++    snapshot?: Snapshot & { receipt?: 'paid' | 'processing' },
 +    elements: Element[] = [],
 +    links: Element[] = []
 +  ) {
@@ -788,6 +933,9 @@ index 0000000..0311def
 +    if (!chrome.runtime.id) return stop()
 +    const text = document.body.textContent ?? ''
 +    if (
++      !document.querySelector(
++        '#payment-page .transaction-status-item_active'
++      ) &&
 +      !possible.test(text) &&
 +      !(
 +        /amount|importe|cantidad|valor|сумм|к оплате/i.test(text) &&
@@ -801,6 +949,12 @@ index 0000000..0311def
 +    )
 +      return remove()
 +    const page = snapshot ?? read(elements, links)
++    if (page?.receipt && elements[0]) {
++      reset()
++      setPhase(page.receipt)
++      if (elements[0].nextElementSibling !== host) elements[0].after(host)
++      return
++    }
 +    const found = page && suggestion(page, elements, links[0])
 +    if (!found || typeof found === 'string') {
 +      // Overlays and Web Animations can hide a bill without mutating the DOM.
@@ -811,10 +965,11 @@ index 0000000..0311def
 +      return remove()
 +    }
 +    if (found.identity !== identity) {
++      reset()
 +      identity = found.identity
-+      ticket = crypto.randomUUID()
 +      setPhase('ready')
 +    }
++    ticket ??= crypto.randomUUID()
 +    // Keep the button outside copy controls and horizontal input groups.
 +    let target =
 +      found.anchor.closest('button,[role=button],label,a') ??
@@ -847,15 +1002,21 @@ index 0000000..0311def
 +    const previous = ticket
 +    const documentKey = refresh()
 +    if (!documentKey || ticket !== previous) return
-+    const phase = button.dataset.phase
-+    if (phase === 'ready' || phase === 'error') setPhase('opening')
++    if (!task && !view) {
++      setPhase('opening')
++      window.clearTimeout(timeout)
++      timeout = window.setTimeout(() => {
++        if (ticket === previous && button.dataset.phase === 'opening')
++          setPhase('attention')
++      }, 8000)
++    }
 +    void chrome.runtime
 +      .sendMessage('forge.magic.open:' + documentKey)
++      .catch(() => false)
 +      .then(ok => {
-+        if (ticket === previous && button.dataset.phase === 'opening')
-+          setPhase(ok ? 'ready' : 'error')
++        if (!ok && ticket === previous && button.dataset.phase === 'opening')
++          setPhase('error')
 +      })
-+      .catch(() => setPhase('error'))
 +  })
 +  function runScan() {
 +    timer = undefined
@@ -878,6 +1039,7 @@ index 0000000..0311def
 +  }
 +  function stop() {
 +    enabled = false
++    reset()
 +    observer.disconnect()
 +    window.clearTimeout(timer)
 +    timer = undefined
@@ -936,8 +1098,16 @@ index 0000000..0311def
 +    ticket: (page: Snapshot, elements: Element[], links: Element[]) =>
 +      refresh(page, elements, links) && ticket,
 +    update: (id: string, phase: Phase) => {
-+      if (ticket && id === ticket && Object.keys(labels).includes(phase))
-+        setPhase(phase)
++      if (
++        !id ||
++        (id !== ticket && id !== statusTicket) ||
++        !Object.keys(labels).includes(phase) ||
++        task === 'done'
++      )
++        return
++      statusTicket = id
++      task = phase === 'ready' ? undefined : phase
++      render()
 +    },
 +  }
 +}
@@ -1016,7 +1186,7 @@ index cb07912..ff7c36d 100644
          toCoin?: CoinKey
          fromAmount?: bigint
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index d2d7c03..75d18f0 100644
+index d2d7c03..b1ff151 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
 @@ -1,6 +1,7 @@
@@ -1051,12 +1221,59 @@ index d2d7c03..75d18f0 100644
    const { t } = useTranslation()
    const vault = useCurrentVault()
    const walletCore = useAssertWalletCore()
-@@ -127,8 +131,70 @@ export function Magic() {
+@@ -127,8 +131,117 @@ export function Magic() {
      }
    }, [scope, c.error])
  
 +  const [attempt, setAttempt] = useState(0)
 +  const [hint, setHint] = useState<keyof typeof c.invoiceIssues | 'reading'>()
++  const [signingStep, setSigningStep] = useState<{
++    id: string
++    phase: 'review' | 'paused'
++  }>()
++  const source = goal.source
++  const tab = source?.tab
++  const ticket = source?.ticket
++  const port = useRef<chrome.runtime.Port | undefined>(undefined)
++  // A short-lived channel carries only the visible step. Closing Magic
++  // removes the hint even if the window goes away without React cleanup.
++  useEffect(() => {
++    if (!ticket || !tab) return
++    const channel = chrome.tabs.connect(tab, {
++      frameId: 0,
++      name: 'forge.magic.' + ticket,
++    })
++    port.current = channel
++    channel.onDisconnect.addListener(() => {
++      void chrome.runtime.lastError
++      if (port.current === channel) port.current = undefined
++    })
++    return () => {
++      port.current = undefined
++      channel.disconnect()
++    }
++  }, [tab, ticket])
++  function visibleStep() {
++    if (error || reason) return 'paused'
++    if (review && signingStep?.id === review.entry.id) return signingStep.phase
++    if (review) return 'approve'
++    if (opening) return 'review'
++    if (busy) return pending ? 'replan' : 'search'
++    if (pending?.phase === 'done' || pending?.phase === 'failed')
++      return pending.phase
++    if (pending) return waiting ? (credit ? 'swap' : 'confirming') : 'paused'
++    if (hint) return hint === 'reading' ? 'reading' : 'attention'
++    if (prices.isPending) return 'search'
++    return plan ? 'route' : 'attention'
++  }
++  const pagePhase = visibleStep()
++  useEffect(() => {
++    try {
++      port.current?.postMessage(pagePhase)
++    } catch {
++      // The invoice tab closed between render and delivery.
++    }
++  }, [tab, ticket, pagePhase])
 +  const touched = useRef(false)
 +  const auto = useRef(false)
 +  const scan = useEffectEvent(async (signal: AbortSignal) => {
@@ -1123,7 +1340,7 @@ index d2d7c03..75d18f0 100644
      setResult(undefined)
      setError('')
      select(0)
-@@ -149,6 +215,7 @@ export function Magic() {
+@@ -149,6 +262,7 @@ export function Magic() {
      setError(c.session)
    }
    async function clear() {
@@ -1131,7 +1348,7 @@ index d2d7c03..75d18f0 100644
      await save(pending)
      if (pending?.phase === 'done') edit({ value: '', address: '' })
    }
-@@ -231,12 +298,30 @@ export function Magic() {
+@@ -231,12 +345,30 @@ export function Magic() {
      }
    }
  
@@ -1162,15 +1379,16 @@ index d2d7c03..75d18f0 100644
      const { steps } = value.plans[index]
      const step = steps[0]
      const { dest, fee, sendGas, assets } = value
-@@ -382,6 +467,7 @@ export function Magic() {
+@@ -382,6 +514,8 @@ export function Magic() {
        <Review
          {...review}
          scope={scope}
++        onStep={phase => setSigningStep({ id: review.entry.id, phase })}
 +        checkInvoice={checkInvoice}
          update={update}
          fail={fail}
          close={() => {
-@@ -394,8 +480,39 @@ export function Magic() {
+@@ -394,8 +528,39 @@ export function Magic() {
    return (
      <PageContent scrollable data-testid="magic">
        <Body>
@@ -1211,7 +1429,7 @@ index d2d7c03..75d18f0 100644
              <div className="mode">
                {[true, false].map(pay => (
                  <button
-@@ -513,7 +630,36 @@ export function Magic() {
+@@ -513,7 +678,36 @@ export function Magic() {
              </details>
            </fieldset>
          )}
@@ -1249,7 +1467,7 @@ index d2d7c03..75d18f0 100644
          {pending && !busy ? (
            <>
              {pending.phase === 'done' ? (
-@@ -763,9 +909,16 @@ export function Magic() {
+@@ -763,9 +957,16 @@ export function Magic() {
                <Button
                  kind={result ? 'secondary' : 'primary'}
                  disabled={!amount || !target || (goal.pay && !address)}
@@ -1268,7 +1486,7 @@ index d2d7c03..75d18f0 100644
                </Button>
              </>
            )
-@@ -826,6 +979,7 @@ const Body = styled.div`
+@@ -826,6 +1027,7 @@ const Body = styled.div`
    padding-bottom: 16px;
    overflow-wrap: anywhere;
  
@@ -1277,18 +1495,19 @@ index d2d7c03..75d18f0 100644
    section,
    section > div,
 diff --git a/core/ui/vault/swap/magic/Review.tsx b/core/ui/vault/swap/magic/Review.tsx
-index 614672b..029d01f 100644
+index 614672b..682bf85 100644
 --- a/core/ui/vault/swap/magic/Review.tsx
 +++ b/core/ui/vault/swap/magic/Review.tsx
-@@ -35,6 +35,7 @@ export type ReviewInput = {
+@@ -35,6 +35,8 @@ export type ReviewInput = {
    close: () => void
    update: (p: Pending) => void
    fail: () => void
++  onStep?: (phase: 'review' | 'paused') => void
 +  checkInvoice: () => Promise<boolean>
  }
  
  // The normal wallet prompts push 'keysign' onto this local stack. Neither
-@@ -102,7 +103,15 @@ function ReviewBody(props: ReviewInput) {
+@@ -102,7 +104,16 @@ function ReviewBody(props: ReviewInput) {
    )
  }
  
@@ -1300,12 +1519,21 @@ index 614672b..029d01f 100644
 +  close,
 +  fail,
 +  steps,
++  onStep,
 +  checkInvoice,
 +}: ReviewInput) {
    const [{ keysignPayload, swapQuote }] = useCoreViewState<'keysign'>()
    const c = useMagicCopy()
    const walletCore = useAssertWalletCore()
-@@ -155,6 +164,7 @@ function Sign({ entry, scope, update, close, fail, steps }: ReviewInput) {
+@@ -113,6 +124,7 @@ function Sign({ entry, scope, update, close, fail, steps }: ReviewInput) {
+   useEffect(() => {
+     if (once.current) return
+     once.current = true
++    onStep?.('review')
+     async function claim() {
+       const { goal, leg } = entry
+       const step = steps[0]
+@@ -155,6 +167,7 @@ function Sign({ entry, scope, update, close, fail, steps }: ReviewInput) {
              ).catch(() => undefined)
            : undefined,
        ])
@@ -1313,11 +1541,16 @@ index 614672b..029d01f 100644
        if (step && (balance !== step.to.balance || !hasCurrentQuotes(steps)))
          throw Error()
        const signing: Pending = {
-@@ -171,7 +181,16 @@ function Sign({ entry, scope, update, close, fail, steps }: ReviewInput) {
+@@ -170,13 +183,27 @@ function Sign({ entry, scope, update, close, fail, steps }: ReviewInput) {
+       if (!(await changePending(scope, entry.id, signing))) throw Error()
        setLocked(signing)
      }
-     void claim().catch(() => block(true))
+-    void claim().catch(() => block(true))
 -  }, [entry, keysignPayload, scope, steps, swapQuote, publicKey, walletCore])
++    void claim().catch(() => {
++      onStep?.('paused')
++      block(true)
++    })
 +  }, [
 +    entry,
 +    keysignPayload,
@@ -1326,11 +1559,18 @@ index 614672b..029d01f 100644
 +    swapQuote,
 +    publicKey,
 +    walletCore,
++    onStep,
 +    checkInvoice,
 +  ])
    if (blocked) return <button onClick={close}>{c.changed}</button>
    if (!locked) return null
    return (
+     <KeysignMutationListenerProvider
+       value={{
++        onError: () => onStep?.('paused'),
+         onSuccess: result => {
+           if (!('txs' in result) || !locked.leg) {
+             fail()
 diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
 index f477ed0..bc1a4da 100644
 --- a/core/ui/vault/swap/magic/copy.ts

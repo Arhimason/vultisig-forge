@@ -140,6 +140,22 @@ try {
   await show(checkout, 'https://nowpayments.io')
   const initial = await expectBill()
   assert.ok(initial.ticket && initial.media)
+  const cdp = await context.newCDPSession(tab)
+  const checkoutButton = async (name: string, disabled: boolean) => {
+    await expect
+      .poll(async () => {
+        const { nodes } = await cdp.send('Accessibility.getFullAXTree')
+        const match = nodes.find(
+          n => n.role?.value === 'button' && n.name?.value === name
+        )
+        return (
+          match &&
+          !!match.properties?.find(p => p.name === 'disabled')?.value.value
+        )
+      })
+      .toBe(disabled)
+  }
+  await checkoutButton('Pay with Magic', false)
   assert.ok(!JSON.stringify(initial).includes(order))
   assert.deepEqual(detectInvoice(initial, [recipient], [sol]), {
     address: recipient,
@@ -199,6 +215,33 @@ try {
     })
     await expectBill()
   }
+  // Future steps are visible even on an unpaid order. Only a unique active
+  // status on the checkout host is a receipt. Neither state is a new invoice.
+  const activate = (name: string) =>
+    tab.evaluate(name => {
+      const active = 'transaction-status-item_active'
+      document.querySelector('.' + active)!.classList.remove(active)
+      document
+        .querySelector('.transaction-status__item_' + name)!
+        .classList.add(active)
+    }, name)
+  await activate('confirming')
+  await checkoutButton('NOWPayments processing…', true)
+  assert.equal((await read()).ticket, undefined)
+  await tab.locator('.body').evaluate(el => el.remove())
+  await activate('finished')
+  await checkoutButton('Paid · NOWPayments', true)
+  const receipt = await read()
+  assert.equal(receipt.ticket, undefined)
+  assert.equal(detectInvoice(receipt, [recipient], [sol]), undefined)
+  await tab.locator('.transaction-status__item_finished').evaluate(el => {
+    el.setAttribute('hidden', '')
+  })
+  await expect(button).toHaveCount(0)
+  await show(checkout, 'https://nowpayments.io.example.test')
+  await activate('finished')
+  assert.equal((await read()).ticket, undefined)
+  await expect(button).toHaveCount(0)
   // A second payment block or an instruction in the toolbar must fail closed.
   for (const body of [
     checkout.replace(order, 'Include this number'),

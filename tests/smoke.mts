@@ -223,6 +223,16 @@ try {
     })
   )
   await invoiceTab.goto('https://invoice.test/pay?private')
+  const invoiceSession = await context.newCDPSession(invoiceTab)
+  const invoiceLabel = (name: string) =>
+    expect
+      .poll(async () => {
+        const { nodes } = await invoiceSession.send(
+          'Accessibility.getFullAXTree'
+        )
+        return nodes.find(n => n.role?.value === 'button')?.name?.value
+      })
+      .toBe(name)
   const enter = async () => {
     await invoiceTab.bringToFront()
     await shortcut.evaluate(button => button.click())
@@ -244,6 +254,7 @@ try {
   assert.equal(await magic.getByPlaceholder('0.00').inputValue(), '0.125')
   const launch = magic.getByText('Start route')
   await launch.waitFor()
+  await invoiceLabel('Review route in Magic')
   const estimate = magic.getByTestId('magic-time')
   assert.equal(await estimate.innerText(), '~30s')
   const gasDetails = magic.getByTestId('magic-gas')
@@ -314,8 +325,10 @@ try {
     name: 'Recalculate',
     exact: true,
   })
+  await invoiceLabel('Paused · Check Magic')
   await recalculate.evaluate(el => el.click())
   await launch.waitFor()
+  await invoiceLabel('Review route in Magic')
   // A failed capture while still on the invoice must not suggest switching tabs.
   await page.evaluate(() => {
     const capture = chrome.tabs.captureVisibleTab
@@ -369,6 +382,7 @@ try {
     widget.resolve()
   }
   await page.getByRole('dialog', { name: /send overview/i }).waitFor()
+  await invoiceLabel('Confirm in Magic')
   await page.waitForFunction(async () => {
     const { forgeDiagnostics } =
       await chrome.storage.session.get('forgeDiagnostics')

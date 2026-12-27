@@ -107,6 +107,27 @@ try {
     }
     throw Error('Missing button label: ' + text)
   }
+  // Inspect the closed shadow button through Chromium's accessibility tree.
+  const appearance = async (name: string) => {
+    await label(name)
+    const { nodes } = await cdp.send('Accessibility.getFullAXTree')
+    const target = nodes.find(
+      n => n.role?.value === 'button' && n.name?.value === name
+    )
+    assert.ok(target?.backendDOMNodeId)
+    const { object } = await cdp.send('DOM.resolveNode', {
+      backendNodeId: target.backendDOMNodeId,
+    })
+    const { result } = await cdp.send('Runtime.callFunctionOn', {
+      objectId: object.objectId,
+      functionDeclaration: `function() {
+        return [this.disabled, getComputedStyle(this, '::before').animationName]
+      }`,
+      returnByValue: true,
+    })
+    await cdp.send('Runtime.releaseObject', { objectId: object.objectId! })
+    return result.value
+  }
   await tab.route('https://invoice.test/**', route =>
     route.fulfill({
       contentType: 'text/html',
@@ -213,6 +234,7 @@ try {
           )
       )
   )
+  await label('Check Magic')
   console.log('Disabled setting survived reload and prevented both additions')
   await page.bringToFront()
   await setAutoEnable(true)
@@ -380,22 +402,65 @@ try {
       },
     })
   }
+  const channel = await page.evaluateHandle(
+    ({ tab, ticket }) =>
+      chrome.tabs.connect(tab!, { name: 'forge.magic.' + ticket, frameId: 0 }),
+    source
+  )
+  const live = (phase: string) =>
+    channel.evaluate((port, value) => port.postMessage(value), phase)
+  await live('search')
+  await label('Finding a route')
+  await live('route')
+  await label('Review route in Magic')
   await stage('review')
-  await label('Confirm in Magic')
+  await label('Checking payment')
+  await live('automatic')
+  assert.deepEqual(await appearance('Auto Fast Sign…'), [false, 'orbit'])
+  await live('approve')
+  assert.deepEqual(await appearance('Confirm in Magic'), [false, 'none'])
+  await stage('signing')
+  await label('Signing')
+  await live('automatic')
+  await tab.emulateMedia({ reducedMotion: 'reduce' })
+  assert.deepEqual(await appearance('Signing…'), [false, 'none'])
+  await tab.emulateMedia({ reducedMotion: 'no-preference' })
+  assert.deepEqual(await appearance('Signing…'), [false, 'orbit'])
   await stage('waiting', true)
   await label('Swapping')
+  await live('paused')
+  assert.deepEqual(await appearance('Paused · Check Magic'), [false, 'none'])
+  await live('swap')
+  await label('Swapping')
+  await stage('replan')
+  await label('Updating route')
+  await channel.evaluate(port => port.disconnect())
+  await label('Paused · Check Magic')
   await stage('waiting')
+  await label('Confirming')
+  // Detaching the card revokes the click. The same invoice still displays
+  // the progress of the payment that was already sent.
+  await tab.locator('#card').evaluate(el => el.setAttribute('hidden', ''))
+  await button.waitFor({ state: 'detached' })
+  await tab.locator('#card').evaluate(el => el.removeAttribute('hidden'))
   await label('Confirming')
   await stage('failed')
   await label('Transfer failed')
-  await stage('done')
-  await label('Transfer confirmed')
   await worker.evaluate(k => chrome.storage.session.remove(k), scope)
   await label('Pay with Magic')
+  await stage('waiting')
+  await label('Confirming')
+  await stage('done')
+  assert.deepEqual(await appearance('Transfer confirmed'), [true, 'none'])
+  await worker.evaluate(k => chrome.storage.session.remove(k), scope)
+  await stage('review')
+  await tab.waitForTimeout(500)
+  assert.deepEqual(await appearance('Transfer confirmed'), [true, 'none'])
   await tab.locator('#address').evaluate(el => {
     el.textContent = el.textContent!.replace('exactly 3', 'exactly 4')
   })
   await tab.locator('h2').evaluate(el => (el.textContent = 'Send 4 USDT'))
+  await label('Pay with Magic')
   await page.waitForFunction(
     async old => {
       const [t] = await chrome.tabs.query({

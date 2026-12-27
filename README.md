@@ -26,6 +26,8 @@ If `extension` is missing, the utility installs Forge there. For a first install
 
 On supported HTTPS payment pages, click the purple **Pay with Magic** button to open the Chrome side panel alongside the invoice. Magic looks for invoices as soon as the page opens, even before you open the wallet. You can turn the button off under **Settings → Quick settings → Magic on payment pages**.
 
+The button follows the route through checks, signing, swaps and network confirmation. **Check Magic** means the wallet needs your attention. Enter a password only in the extension. **Transfer confirmed** means the network confirmed the final transfer. Clearing the route leaves that button disabled on the same invoice. **Paid · NOWPayments** reflects the checkout’s own success step. After a reload, verify the order and transaction history before paying again.
+
 **Automatically enable networks and assets for Magic** is on by default in **Settings → Quick settings**. After you click **Pay with Magic** and Forge verifies the invoice details, it adds any missing destination network and payment asset to Wallet. For a BSC USDT invoice, that can include both BNB and USDT. They stay in Wallet even if you cancel or no route is available. Adding them does not sign a transaction.
 
 Turn this setting off to use only networks and assets already enabled. It applies across vaults in this Chrome profile. Visiting a page or opening Magic manually leaves Wallet unchanged. Magic uses the built-in asset list and the keys already available in the current vault. It skips hidden entries, unknown contracts and networks without a usable key.
