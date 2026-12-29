@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { chainFeeCoin } from '@vultisig/core-chain/coin/chainFeeCoin'
 import { knownTokens } from '@vultisig/core-chain/coin/knownTokens'
-import { detectInvoice } from './core/ui/vault/swap/magic/invoice.ts'
+import {
+  detectInvoice,
+  draftAssets,
+} from './core/ui/vault/swap/magic/invoice.ts'
 import { key } from './core/ui/vault/swap/magic/plan.ts'
 import {
   focusInvoice,
@@ -449,6 +452,48 @@ test('separate fiat estimates and help text from the actual transfer amount', ()
     expected
   )
 })
+test('a fiat invoice plus a service fee does not obscure the transfer', () => {
+  for (const price of [
+    '10.00 USD + Noctapay fee',
+    '€10 + processing fee',
+    'Invoice: 12 GBP + service fee',
+    '10 USD|+ provider fee',
+  ]) {
+    const text = [
+      'Send 0.16427358 SOL',
+      'Amount to send',
+      '0.16427358 SOL',
+      'Deposit address',
+      sol,
+      'Network',
+      'Solana',
+      'Invoice',
+      price,
+      'Send exactly the amount above to the address above.',
+      'Waiting for payment…',
+    ].join('|')
+    assert.deepEqual(read(text, [sol]), solGoal, price)
+    for (const conflict of ['1 SOL', '0.1 USDC', 'Memo 123', other, 'Paid'])
+      assert.equal(read(text + '|' + conflict), undefined, conflict)
+    assert.equal(read(text, [other]), undefined)
+    assert.equal(read(text.replaceAll('0.16427358 SOL', 'SOL')), undefined)
+  }
+})
+test('descriptive fee exceptions cannot remove a crypto amount or a network', () => {
+  for (const suffix of [
+    '10 USD + 0.1 SOL fee',
+    '10 USD + Ethereum fee',
+    '10 USD + USDT fee',
+    '10 USD + fee: 0.5 SOL',
+    '10 USD + fee|Pay 1 SOL',
+  ])
+    assert.equal(
+      read('Send 0.16427358 SOL|' + sol + '|' + suffix),
+      undefined,
+      suffix
+    )
+})
+
 test('fiat labels cannot turn a price into the number of tokens', () => {
   for (const price of [
     'Due: 10 USD',
@@ -965,4 +1010,251 @@ test('amount and token fields can be separate and network aliases need a label',
   assert.deepEqual(read('Переведите 0.16427358 SOL на кошелёк ' + sol), solGoal)
   assert.deepEqual(read('Pay SOL: 0.16427358|' + sol), solGoal)
   assert.deepEqual(read('Amount|≈|$10.00|0.16427358 SOL|' + sol), solGoal)
+})
+
+test('review offers are stable manual drafts, never a verified payment or an asset enablement', async () => {
+  const tab = {
+    id: 9,
+    windowId: 1,
+    active: true,
+    status: 'complete',
+    url: 'https://checkout.test/secret',
+  }
+  const click = { tab: tab.id, documentKey: 'one', ticket: 'review' }
+  const snapshot = {
+    ...page('Pay 12 USDC|Address|' + address),
+    ticket: click.ticket,
+    draft: { address, value: '12', ticker: 'USDC' },
+  }
+  const wallet = {
+    coins: [],
+    addressFor: () => assert.fail('draft requested a new asset'),
+  }
+  let next = snapshot
+  let calls = 0
+  globalThis.chrome = {
+    tabs: {
+      query: async () => [tab],
+      get: async () => tab,
+      sendMessage: async () => (calls++ ? next : snapshot),
+    },
+  }
+  try {
+    const review = async (source = click) => {
+      calls = 0
+      let received
+      const match = await scanInvoice(
+        coins,
+        source,
+        wallet,
+        (_, draft) => (received = draft)
+      )
+      assert.equal(match, undefined)
+      return received
+    }
+    const draft = await review()
+    assert.deepEqual(draft, {
+      ...snapshot.draft,
+      source: { ...click, origin: 'https://checkout.test', qr: false },
+      assets: [key(usdc)],
+    })
+    assert.equal(calls, 2)
+    assert.equal(await review({ ...click, ticket: 'old' }), undefined)
+    assert.equal(
+      await review({ ...click, origin: 'https://checkout.test', qr: false }),
+      undefined
+    )
+    next = { ...snapshot, draft: { ...snapshot.draft, value: '13' } }
+    assert.equal(await review(), undefined)
+    next = { ...snapshot, ticket: 'different' }
+    assert.equal(await review(), undefined)
+    next = { ...snapshot, draft: undefined }
+    assert.equal(await review(), undefined)
+    next = snapshot
+    delete snapshot.ticket
+    assert.equal(await review(), undefined)
+    let manual
+    assert.equal(
+      await scanInvoice(
+        coins,
+        undefined,
+        wallet,
+        (_, offer) => (manual = offer)
+      ),
+      undefined
+    )
+    assert.deepEqual(manual?.assets, [key(usdc)])
+    assert.equal(manual?.source.ticket, undefined)
+    snapshot.ticket = click.ticket
+    assert.equal(
+      await invoiceCurrent(
+        {
+          ...expected,
+          source: { ...click, origin: 'https://checkout.test', qr: false },
+        },
+        coins
+      ),
+      false
+    )
+  } finally {
+    delete globalThis.chrome
+  }
+})
+
+test('draft choices respect explicit networks, hidden tokens and contract identity', () => {
+  const offer = (description, draftAddress = address) => ({
+    ...page(description + '|Address|' + address),
+    draft: { address: draftAddress, ticker: 'USDC', value: '1' },
+  })
+  const choices = [
+    usdc,
+    spl,
+    { ...token('Base', 'USDC'), address: 'payer' },
+    { ...usdc, isHidden: true },
+    { ...usdc, id: other },
+    { ...usdc, decimals: 15 },
+  ]
+  assert.deepEqual(draftAssets(offer('Pay 1 USDC'), choices), [
+    key(usdc),
+    key(choices[2]),
+  ])
+  assert.deepEqual(draftAssets(offer('Pay 1 USDC on Base'), choices), [
+    key(choices[2]),
+  ])
+  assert.deepEqual(draftAssets(offer('Pay 1 USDC'), [{ ...usdc, address }]), [])
+  assert.deepEqual(draftAssets(offer('Pay 1 USDC on Solana'), choices), [])
+  assert.deepEqual(draftAssets(offer('Pay 1 USDC', other), choices), [])
+  assert.deepEqual(draftAssets(offer('Pay 1 USDC | Memo 123'), choices), [])
+  assert.deepEqual(draftAssets(offer('Pay 1 USDC | Expired'), choices), [])
+})
+
+test('review amounts and assets must agree with the visible card', () => {
+  const draft = { address, ticker: 'USDC', value: '12' }
+  const offer = (text: string) => ({
+    ...page(text + '|Address|' + address),
+    draft,
+  })
+  assert.deepEqual(draftAssets(offer('Pay 12 USDC'), coins), [key(usdc)])
+  for (const text of [
+    'Pay 2 USDC',
+    'Pay 12 USDT',
+    'Pay ~12 USDC',
+    'Pay 12 USDC or 13 USDC',
+    'Do not send 12 USDC',
+  ]) {
+    assert.deepEqual(draftAssets(offer(text), coins), [], text)
+  }
+  assert.deepEqual(
+    draftAssets(offer('Pay 12 USDC'), [usdc, { ...eth, address }]),
+    []
+  )
+})
+test('a separate deposit address does not hide the amount and network in a neighbouring block', () => {
+  const snapshot = blocks(
+    'Amount to send|0.16427358 SOL',
+    'Deposit address|' + sol
+  )
+  assert.deepEqual(detectInvoice(snapshot, [], coins), solGoal)
+  assert.deepEqual(
+    detectInvoice(
+      blocks(
+        'Amount to send|3 USDT|Network: BSC',
+        'Deposit address|' + address
+      ),
+      [],
+      coins
+    ),
+    bsc
+  )
+})
+
+test('an incidental fee or balance cannot choose a second asset, imply a payment amount or trigger automatic payment', () => {
+  for (const note of [
+    'Network fee: 0.0002 ETH',
+    'Balance: 12 ETH',
+    'Комиссия 0.0002 ETH',
+    'Комиссия сети: 0.0002 ETH',
+    'Gas: 0.0002 ETH',
+  ]) {
+    const snapshot = page(
+      'Pay 3 USDC on Ethereum|' + note + '|Address|' + address
+    )
+    assert.equal(detectInvoice(snapshot, [], coins), undefined)
+    const draft = { address, ticker: 'USDC', value: '' }
+    assert.deepEqual(
+      draftAssets({ ...snapshot, draft }, coins),
+      [key(usdc)],
+      note
+    )
+    assert.deepEqual(
+      draftAssets({ ...snapshot, draft: { ...draft, ticker: 'ETH' } }, coins),
+      [],
+      note
+    )
+    assert.deepEqual(
+      draftAssets({ ...snapshot, draft: { ...draft, value: '3' } }, coins),
+      [],
+      note
+    )
+  }
+})
+
+test('a network alias following Chain is not a competing payment asset', () => {
+  assert.deepEqual(read('Pay 12.5 USDC|Chain: ETH|' + address), expected)
+  assert.deepEqual(read('Pay 12.5 USDC|Chain: SOL|' + sol), {
+    address: sol,
+    asset: key(spl),
+    value: '12.5',
+  })
+})
+
+test('a decimal point inside a negative instruction does not end the prohibition', () => {
+  for (const text of [
+    'Do not send less than 0.15 SOL',
+    'Never pay more than 0.15 SOL',
+    'Не отправляйте меньше 0.15 SOL',
+    'Send 0.15 SOL. Never use Solana.',
+    'Send 0.15 SOL. Do not send SOL.',
+  ]) {
+    assert.equal(read(text + '|' + sol), undefined, text)
+  }
+  assert.deepEqual(
+    read('Send 0.16427358 SOL. Do not use Ethereum.|' + sol),
+    solGoal
+  )
+})
+
+test('review supports additional payment tickers only through existing trusted wallet tokens', () => {
+  for (const [chain, ticker] of [
+    ['Ethereum', 'LINK'],
+    ['Base', 'USDS'],
+  ]) {
+    const c = { ...token(chain, ticker), address: 'payer' }
+    const offer = {
+      ...page('Pay 0.25 ' + ticker + ' on ' + chain + '|' + address),
+      draft: { ticker, address, value: '0.25' },
+    }
+    assert.deepEqual(draftAssets(offer, [c]), [key(c)])
+    assert.deepEqual(draftAssets(offer, coins), [])
+    assert.deepEqual(draftAssets(offer, [{ ...c, id: other }]), [])
+    assert.equal(detectInvoice(offer, [], [c]), undefined)
+  }
+})
+
+test('draft networks exclude mismatched assets and keep visible alternatives', () => {
+  const offer = (description, value = '1') => ({
+    ...page(description + '|Address|' + address),
+    draft: { address, ticker: 'USDC', value },
+  })
+  for (const asset of ['USDC.e', 'USDC-USD', 'USDC/USD'])
+    assert.deepEqual(
+      draftAssets(offer('Deposit 1 ' + asset + ' on Ethereum', ''), coins),
+      [],
+      asset
+    )
+  const base = { ...token('Base', 'USDC'), address: 'payer' }
+  assert.deepEqual(
+    draftAssets(offer('Pay 1 USDC on Base or ERC-20'), [...coins, base]),
+    [key(usdc), key(base)]
+  )
 })

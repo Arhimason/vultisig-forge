@@ -1,24 +1,3 @@
-diff --git a/clients/extension/src/background/magicPanel.ts b/clients/extension/src/background/magicPanel.ts
-index afe11fc..9bd3831 100644
---- a/clients/extension/src/background/magicPanel.ts
-+++ b/clients/extension/src/background/magicPanel.ts
-@@ -27,7 +27,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
-       record('magic.page', null, code)
-     return
-   }
--  if (!/^forge\.magic\.open:[a-f0-9-]{36}$/.test(message)) return
-+  if (!/^forge\.magic\.open:[a-f0-9-]{36}:[a-f0-9-]{36}$/.test(message)) return
-   record('magic.panel', null, 'clicked')
-   if (!chrome.sidePanel?.open) {
-     record('magic.panel', null, 'unsupported')
-@@ -37,6 +37,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
-   const request = {
-     tab: tab.id,
-     documentKey: message.split(':')[1],
-+    ticket: message.split(':')[2],
-     time: Date.now(),
-   }
-   void chrome.sidePanel
 diff --git a/clients/extension/src/components/side-panel/ManageMagic.tsx b/clients/extension/src/components/side-panel/ManageMagic.tsx
 index 86be94c..dc48626 100644
 --- a/clients/extension/src/components/side-panel/ManageMagic.tsx
@@ -77,46 +56,6 @@ index 86be94c..dc48626 100644
        {prefs && (
          <>
            <SettingsItem
-diff --git a/clients/extension/src/components/side-panel/useMagicPanel.ts b/clients/extension/src/components/side-panel/useMagicPanel.ts
-index ff9e944..cbe5b67 100644
---- a/clients/extension/src/components/side-panel/useMagicPanel.ts
-+++ b/clients/extension/src/components/side-panel/useMagicPanel.ts
-@@ -4,7 +4,12 @@ import { useCurrentVaultId } from '@core/ui/storage/currentVaultId'
- import { useNavigation } from '@lib/ui/navigation/state'
- import { useEffect, useEffectEvent } from 'react'
- 
--type Request = { tab: number; documentKey: string; time: number }
-+type Request = {
-+  tab: number
-+  documentKey: string
-+  ticket: string
-+  time: number
-+}
- 
- export function useMagicPanel(getWindowId: () => Promise<number | undefined>) {
-   const vault = useCurrentVaultId()
-@@ -22,7 +27,7 @@ export function useMagicPanel(getWindowId: () => Promise<number | undefined>) {
-       id: 'swap',
-       state: {
-         magic: true,
--        magicSource: { tab: request.tab, documentKey: request.documentKey },
-+        magicSource: request,
-       },
-     })
-   })
-diff --git a/clients/extension/src/content/magicButton.ts b/clients/extension/src/content/magicButton.ts
-index bbdfc58..450e80f 100644
---- a/clients/extension/src/content/magicButton.ts
-+++ b/clients/extension/src/content/magicButton.ts
-@@ -324,7 +324,7 @@ export function magicButton(
-       }, 8000)
-     }
-     void chrome.runtime
--      .sendMessage('forge.magic.open:' + documentKey)
-+      .sendMessage('forge.magic.open:' + documentKey + ':' + ticket)
-       .catch(() => false)
-       .then(ok => {
-         if (!ok && ticket === previous && button.dataset.phase === 'opening')
 diff --git a/core/ui/forgeDiagnostics.ts b/core/ui/forgeDiagnostics.ts
 index abc42ff..2b5b0e0 100644
 --- a/core/ui/forgeDiagnostics.ts
@@ -156,26 +95,8 @@ index abc42ff..2b5b0e0 100644
        access !== undefined && `all HTTPS=${access ? 'yes' : 'no'}`,
      ].filter(Boolean)
      return [
-diff --git a/core/ui/navigation/CoreView.ts b/core/ui/navigation/CoreView.ts
-index ff7c36d..b5cd536 100644
---- a/core/ui/navigation/CoreView.ts
-+++ b/core/ui/navigation/CoreView.ts
-@@ -128,7 +128,12 @@ export type CoreView =
-       id: 'swap'
-       state: {
-         magic?: boolean
--        magicSource?: { tab: number; documentKey: string }
-+        magicSource?: {
-+          tab: number
-+          documentKey: string
-+          ticket: string
-+          time: number
-+        }
-         fromCoin?: CoinKey
-         toCoin?: CoinKey
-         fromAmount?: bigint
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index f1b0cf3..194c83d 100644
+index 3d61b08..235bd00 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
 @@ -10,6 +10,7 @@ import { getColor } from '@lib/ui/theme/getters'
@@ -213,16 +134,7 @@ index f1b0cf3..194c83d 100644
    const scope = 'forge.magic.' + getVaultId(vault)
    const coins = usePortfolioVaultCoins().filter(
      coin => !coin.isHidden && coin.address
-@@ -187,7 +194,7 @@ export function Magic() {
-     id: string
-     phase: 'review' | 'paused'
-   }>()
--  const source = goal.source
-+  const source = goal.source ?? (hint ? magicSource : undefined)
-   const tab = source?.tab
-   const ticket = source?.ticket
-   const port = useRef<chrome.runtime.Port | undefined>(undefined)
-@@ -244,13 +251,35 @@ export function Magic() {
+@@ -254,8 +261,27 @@ export function Magic() {
        issue = reason
      }
      record('magic.invoice', null, 'waiting')
@@ -252,6 +164,10 @@ index f1b0cf3..194c83d 100644
        4500
      )
      if (signal.aborted || touched.current) return
+@@ -289,8 +315,11 @@ export function Magic() {
+     }
+     setDraft(preview)
+     if (preview) return setHint('ambiguous')
 -    if (!invoice) return explain(issue)
 -    const coin = coins.find(a => key(a) === invoice.asset)
 +    if (!match) return explain(issue)
@@ -262,7 +178,7 @@ index f1b0cf3..194c83d 100644
      if (
        !coin ||
        validateSendReceiver({
-@@ -264,13 +293,40 @@ export function Magic() {
+@@ -304,13 +333,40 @@ export function Magic() {
        record('magic.invoice', coin?.chain ?? null, 'invalid-recipient')
        return explain('invalid-recipient')
      }
@@ -296,7 +212,7 @@ index f1b0cf3..194c83d 100644
      record('magic.invoice', coin.chain, 'ok')
      setHint(undefined)
      auto.current = true
-     setGoal({ ...goal, ...invoice })
+     setGoal({ ...goal, manualInvoice: false, ...invoice })
    })
    useEffect(() => {
 -    if (!loaded || pending || touched.current || goal.source) return
@@ -304,7 +220,7 @@ index f1b0cf3..194c83d 100644
      const task = new AbortController()
      void scan(task.signal).catch(error => {
        if (!task.signal.aborted)
-@@ -279,13 +335,13 @@ export function Magic() {
+@@ -319,13 +375,13 @@ export function Magic() {
          setHint('unavailable')
      })
      return () => task.abort()
@@ -319,9 +235,9 @@ index f1b0cf3..194c83d 100644
 -  }, [goal.source, prices.isPending])
 +  }, [goal.source, prices.isPending, target])
    function touch() {
-     setHint(undefined)
-     touched.current = true
-@@ -788,6 +844,7 @@ export function Magic() {
+     choice.current = undefined
+     setDraft(undefined)
+@@ -843,6 +899,7 @@ export function Magic() {
          {loaded &&
            !pending &&
            !busy &&
@@ -330,10 +246,10 @@ index f1b0cf3..194c83d 100644
            !goal.source &&
            !goal.address &&
 diff --git a/core/ui/vault/swap/magic/invoice.ts b/core/ui/vault/swap/magic/invoice.ts
-index 8cc9839..17a5227 100644
+index d4cc067..0422fbf 100644
 --- a/core/ui/vault/swap/magic/invoice.ts
 +++ b/core/ui/vault/swap/magic/invoice.ts
-@@ -2,8 +2,10 @@ import { Chain, EvmChain } from '@vultisig/core-chain/Chain'
+@@ -3,8 +3,10 @@ import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
  import { getEvmNumericChainId } from '@vultisig/core-chain/chains/evm/chainInfo'
  import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
  import { chainFeeCoin } from '@vultisig/core-chain/coin/chainFeeCoin'
@@ -344,7 +260,7 @@ index 8cc9839..17a5227 100644
  import {
    addressPattern,
    amountLabel,
-@@ -121,6 +123,11 @@ function only<T>(items: T[]) {
+@@ -124,6 +126,11 @@ function only<T>(items: T[]) {
    return items[0]
  }
  
@@ -353,10 +269,10 @@ index 8cc9839..17a5227 100644
 +  addressFor: (chain: Chain) => string | undefined
 +}
 +
- export type InvoiceIssue =
-   | 'changed'
-   | 'required-note'
-@@ -129,6 +136,7 @@ export type InvoiceIssue =
+ // Review choices are limited to existing, known assets. Never infer a
+ // network from the contents of the vault or add a token for a draft.
+ export function draftAssets(page: Snapshot, coins: AccountCoin[]) {
+@@ -185,6 +192,7 @@ export type InvoiceIssue =
    | 'filtered'
    | 'network-unclear'
    | 'asset-unavailable'
@@ -364,7 +280,7 @@ index 8cc9839..17a5227 100644
    | 'amount-unclear'
    | 'invalid-recipient'
  type OnIssue = (issue: InvoiceIssue) => void
-@@ -136,7 +144,8 @@ function extract(
+@@ -192,7 +200,8 @@ function extract(
    page: Snapshot,
    qr: string[],
    coins: AccountCoin[],
@@ -374,7 +290,7 @@ index 8cc9839..17a5227 100644
  ) {
    const card = invoiceText(page)
    if (typeof card === 'string') return issue(card)
-@@ -226,12 +235,42 @@ function extract(
+@@ -270,12 +279,42 @@ function extract(
    )
      return issue('network-unclear')
    if (!request && !ticker) return issue('asset-unavailable')
@@ -423,7 +339,7 @@ index 8cc9839..17a5227 100644
    if (candidates.length !== 1)
      return issue(candidates.length ? 'ambiguous' : 'asset-unavailable')
    const coin = candidates[0]
-@@ -244,6 +283,8 @@ function extract(
+@@ -288,6 +327,8 @@ function extract(
      trusted.length !== 1 ||
      !sameId(trusted[0].id, coin.id) ||
      trusted[0].decimals !== coin.decimals ||
@@ -432,7 +348,7 @@ index 8cc9839..17a5227 100644
      coins.some(c => sameId(c.address, address) || sameId(c.id, address))
    )
      return
-@@ -281,20 +322,32 @@ function extract(
+@@ -325,20 +366,32 @@ function extract(
      )
        return
    }
@@ -471,73 +387,64 @@ index 8cc9839..17a5227 100644
    } catch (error) {
      if (error instanceof Error && error.message === 'ambiguous')
 diff --git a/core/ui/vault/swap/magic/scanInvoice.ts b/core/ui/vault/swap/magic/scanInvoice.ts
-index c5b1542..5bd5568 100644
+index af75c24..dbc71ff 100644
 --- a/core/ui/vault/swap/magic/scanInvoice.ts
 +++ b/core/ui/vault/swap/magic/scanInvoice.ts
-@@ -1,7 +1,7 @@
+@@ -1,7 +1,12 @@
  import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
  
  import { record } from '../../../forgeDiagnostics'
--import { detectInvoice, InvoiceIssue } from './invoice'
-+import { detectInvoice, InvoiceIssue, InvoiceWallet } from './invoice'
- import type { Snapshot } from './invoiceText'
+-import { detectInvoice, draftAssets, InvoiceIssue } from './invoice'
++import {
++  detectInvoice,
++  draftAssets,
++  InvoiceIssue,
++  InvoiceWallet,
++} from './invoice'
+ import type { InvoiceDraft, Snapshot } from './invoiceText'
  import type { Goal } from './session'
  
-@@ -117,7 +117,8 @@ async function codes(id: number, windowId: number) {
- // the original document. Only discovery depends on the currently selected tab.
+@@ -120,6 +125,7 @@ async function codes(id: number, windowId: number) {
  export async function scanInvoice(
    coins: AccountCoin[],
--  expected?: Source | Pick<Source, 'tab' | 'documentKey'>,
-+  expected?: Source | Pick<Source, 'tab' | 'documentKey' | 'ticket'>,
+   expected?: Source | Pick<Source, 'tab' | 'documentKey' | 'ticket'>,
 +  wallet?: InvoiceWallet,
-   onIssue?: (reason: InvoiceIssue) => void
+   onIssue?: (reason: InvoiceIssue, draft?: Draft) => void
  ) {
    const bound = expected && 'origin' in expected ? expected : undefined
-@@ -149,6 +150,11 @@ export async function scanInvoice(
-     if (first) onIssue?.('changed')
-     return
-   }
-+  if (!bound && expected?.ticket && expected.ticket !== first.ticket) {
-+    record('magic.invoice', null, 'changed')
-+    onIssue?.('changed')
-+    return
-+  }
-   // A panel without capture permission can already accept text alone.
-   // Never downgrade a scanned QR or silently skip a newly required capture.
-   const textOnly = bound?.textOnly && !bound.qr && !tab.active
-@@ -168,10 +174,17 @@ export async function scanInvoice(
+@@ -175,6 +181,7 @@ export async function scanInvoice(
        })
      : []
    const qr = codesFound ?? []
--  const match = detectInvoice(first, qr, coins, reason => {
--    record('magic.invoice', null, reason)
--    onIssue?.(reason)
--  })
 +  const inventory = !bound && expected?.ticket ? wallet : undefined
-+  const match = detectInvoice(
-+    first,
-+    qr,
-+    coins,
-+    reason => {
-+      record('magic.invoice', null, reason)
-+      onIssue?.(reason)
-+    },
-+    inventory
-+  )
-   if (!match) return
+   const draft = first.draft
+   if (
+     draft &&
+@@ -188,10 +195,16 @@ export async function scanInvoice(
+   }
+   const match = draft
+     ? undefined
+-    : detectInvoice(first, qr, coins, reason => {
+-        record('magic.invoice', null, reason)
+-        onIssue?.(reason)
+-      })
++    : detectInvoice(
++        first,
++        qr,
++        coins,
++        reason => {
++          record('magic.invoice', null, reason)
++          onIssue?.(reason)
++        },
++        inventory
++      )
+   if (!match && !draft) return
    const last = await read()
    const current = await invoiceTab(bound)
-@@ -189,13 +202,14 @@ export async function scanInvoice(
-     current.windowId !== tab.windowId ||
-     current.url !== tab.url ||
-     last.documentKey !== first.documentKey ||
-+    (!bound && expected?.ticket && first.ticket !== last.ticket) ||
-     first.media !== last.media
-   ) {
-     record('magic.invoice', null, 'changed')
-     onIssue?.('changed')
+@@ -236,7 +249,7 @@ export async function scanInvoice(
      return
    }
+   if (!match) return
 -  const check = detectInvoice(last, qr, coins)
 +  const check = detectInvoice(last, qr, coins, undefined, inventory)
    if (

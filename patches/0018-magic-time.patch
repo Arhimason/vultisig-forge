@@ -1,8 +1,8 @@
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index 5cff2aa..26abd2a 100644
+index 235bd00..8a24351 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
-@@ -56,7 +56,7 @@ import {
+@@ -57,7 +57,7 @@ import {
    Grant,
    matchesRoute,
  } from './autoSign'
@@ -11,18 +11,18 @@ index 5cff2aa..26abd2a 100644
  import { GasDetails } from './GasDetails'
  import {
    Asset,
-@@ -71,8 +71,10 @@ import {
+@@ -72,8 +72,10 @@ import {
  import { deadline, readBalance, search } from './portfolio'
  import { label, money, Receipt } from './Receipt'
  import { Review, ReviewInput } from './Review'
 +import { RouteClock } from './RouteClock'
- import { focusInvoice, invoiceCurrent, scanInvoice } from './scanInvoice'
+ import { Draft, focusInvoice, invoiceCurrent, scanInvoice } from './scanInvoice'
  import { changePending, Goal, Leg, Pending, readPending } from './session'
 +import { routeTime } from './timing'
  import { track } from './track'
  import { useMagicPreferences } from './useMagicPreferences'
  
-@@ -80,6 +82,9 @@ type Result = Awaited<ReturnType<typeof search>>
+@@ -81,6 +83,9 @@ type Result = Awaited<ReturnType<typeof search>>
  
  export function Magic() {
    const c = useMagicCopy()
@@ -32,7 +32,7 @@ index 5cff2aa..26abd2a 100644
    const [{ magicSource }] = useCoreViewState<'swap'>()
    const { t } = useTranslation()
    const vault = useCurrentVault()
-@@ -133,6 +138,13 @@ export function Magic() {
+@@ -134,6 +139,13 @@ export function Magic() {
    const address = goal.address.trim()
    const plan = result?.plans[selected]
    const next = plan?.steps[0]
@@ -46,7 +46,7 @@ index 5cff2aa..26abd2a 100644
    const reason = pause && pause.id === pending?.id ? pause.reason : undefined
    const waiting = pending?.phase === 'waiting' && !error && !reason
    const prefs = useMagicPreferences()
-@@ -498,7 +510,10 @@ export function Magic() {
+@@ -615,7 +627,10 @@ export function Magic() {
        price: a.price,
        decimals: a.decimals,
      })
@@ -57,7 +57,7 @@ index 5cff2aa..26abd2a 100644
        from: unit(from),
        gas: unit(gas),
        input: String(step?.input ?? amount),
-@@ -686,7 +701,10 @@ export function Magic() {
+@@ -804,7 +819,10 @@ export function Magic() {
                  ...pending,
                  id: crypto.randomUUID(),
                  leg: undefined,
@@ -69,7 +69,7 @@ index 5cff2aa..26abd2a 100644
                  phase: leg.credit ? 'replan' : 'done',
                }
          if (!(await changePending(scope, pending.id, entry))) throw Error()
-@@ -952,6 +970,7 @@ export function Magic() {
+@@ -1146,6 +1164,7 @@ export function Magic() {
                        <small role="status">
                          {credit ? c.wait : c.waitSend}
                        </small>
@@ -77,7 +77,7 @@ index 5cff2aa..26abd2a 100644
                      </header>
                    )}
                    {reason && (
-@@ -1046,6 +1065,7 @@ export function Magic() {
+@@ -1240,6 +1259,7 @@ export function Magic() {
                  {c.search}
                  {count > 0 && ' · ' + count}
                </p>
@@ -85,7 +85,7 @@ index 5cff2aa..26abd2a 100644
              </header>
              <Button
                kind="secondary"
-@@ -1125,6 +1145,7 @@ export function Magic() {
+@@ -1319,6 +1339,7 @@ export function Magic() {
                                  {c[s.kind]} · {s.provider}
                                  {s.kind === 'gas' &&
                                    ' · ' + money(usd(s.from, s.input))}
@@ -93,7 +93,7 @@ index 5cff2aa..26abd2a 100644
                                </small>
                                <b>
                                  {display(s.from, s.input)} {label(s.from)}
-@@ -1145,7 +1166,10 @@ export function Magic() {
+@@ -1339,7 +1360,10 @@ export function Magic() {
                            ))}
                            {goal.pay && (
                              <li>
@@ -105,7 +105,7 @@ index 5cff2aa..26abd2a 100644
                                <b>
                                  {goal.value} {label(result.dest)}
                                </b>
-@@ -1162,6 +1186,16 @@ export function Magic() {
+@@ -1356,6 +1380,16 @@ export function Magic() {
                                ? '≈ ' + money(plan.cost)
                                : c.unknownCost}
                            </b>
@@ -122,7 +122,7 @@ index 5cff2aa..26abd2a 100644
                          </footer>
                        </section>
                        {(next || goal.pay) && (
-@@ -1326,6 +1360,10 @@ const Body = styled.div`
+@@ -1521,6 +1555,10 @@ const Body = styled.div`
      font-size: 48px;
      color: ${getColor('primary')};
    }
@@ -133,7 +133,7 @@ index 5cff2aa..26abd2a 100644
    header b {
      font-size: 20px;
    }
-@@ -1335,7 +1373,15 @@ const Body = styled.div`
+@@ -1530,7 +1568,15 @@ const Body = styled.div`
      border-top: 1px solid ${getColor('foregroundSuper')};
      padding-top: 12px;
    }
@@ -255,7 +255,7 @@ index 0000000..9ced03a
 +  )
 +}
 diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
-index 284ba49..2f7bacc 100644
+index 42460b1..83f3801 100644
 --- a/core/ui/vault/swap/magic/copy.ts
 +++ b/core/ui/vault/swap/magic/copy.ts
 @@ -1,6 +1,14 @@
@@ -273,7 +273,7 @@ index 284ba49..2f7bacc 100644
    scanFailed:
      'Auto Fast Sign stopped. Blockaid could not scan this step. Review it before signing manually.',
    auto: 'Automatically sign this route, including swaps and the final transfer.',
-@@ -110,6 +118,11 @@ const en = {
+@@ -144,6 +152,11 @@ const en = {
      'Exclude assets you want to keep. Network fees may still require native coins.',
  }
  const ru: typeof en = {
@@ -285,7 +285,7 @@ index 284ba49..2f7bacc 100644
    scanFailed:
      'Auto Fast Sign остановлен. Blockaid не смог проверить этот шаг. Проверьте его перед ручной подписью.',
    auto: 'Автоматически подписать обмены и перевод по этому маршруту.',
-@@ -223,3 +236,19 @@ const ru: typeof en = {
+@@ -289,3 +302,19 @@ const ru: typeof en = {
  }
  export const useMagicCopy = () =>
    useTranslation().i18n.language?.startsWith('ru') ? ru : en
@@ -306,10 +306,10 @@ index 284ba49..2f7bacc 100644
 +  }
 +}
 diff --git a/core/ui/vault/swap/magic/session.ts b/core/ui/vault/swap/magic/session.ts
-index d179c48..e114b71 100644
+index 11eb8fe..891a81f 100644
 --- a/core/ui/vault/swap/magic/session.ts
 +++ b/core/ui/vault/swap/magic/session.ts
-@@ -39,8 +39,12 @@ export type Leg = {
+@@ -40,8 +40,12 @@ export type Leg = {
    hashes: string[]
    estimated?: string
    lastValidBlockHeight?: number

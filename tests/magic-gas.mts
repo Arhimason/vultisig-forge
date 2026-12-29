@@ -500,6 +500,49 @@ try {
     assert.equal(requests, count)
     assert.equal(await auto.isChecked(), false)
   }
+  // Opening Magic directly should also offer a draft. Reusing the same
+  // origin and details on a different order cannot authorize its import.
+  await page.evaluate(() => chrome.storage.local.remove('persistedView'))
+  await page.reload()
+  await shortcut.waitFor()
+  await tab.locator('section').evaluate((el, to) => {
+    el.textContent = 'Pay 7.000001 USDT to ' + to
+  }, recipient)
+  await tab.bringToFront()
+  await shortcut.evaluate(b => b.click())
+  const draft = magic.getByTestId('magic-draft')
+  const network = draft.getByText('USDT · BSC', { exact: true })
+  await network.waitFor()
+  assert.equal(
+    await draft.getByText('USDT · Solana', { exact: true }).count(),
+    0
+  )
+  assert.ok(await magic.evaluate(el => el.scrollWidth <= el.clientWidth))
+  await tab.evaluate(() => history.pushState(null, '', '/another-order'))
+  await network.evaluate(b => b.click())
+  await magic.getByText(/The invoice changed/).waitFor()
+  assert.equal(await magic.locator('textarea').inputValue(), '')
+  await magic.getByText('Read invoice from tab').evaluate(b => b.click())
+  requests = 0
+  await network.evaluate(b => b.click())
+  await magic.getByText(/Draft only/).waitFor()
+  assert.equal(await magic.locator('textarea').inputValue(), recipient)
+  assert.equal(await magic.getByPlaceholder('0.00').inputValue(), '7.000001')
+  assert.equal(await invoice.count(), 0)
+  assert.equal(requests, 0)
+  await magic.getByText('Compare routes', { exact: true }).click()
+  await start.waitFor()
+  assert.ok(requests > 0)
+  assert.equal(await auto.isDisabled(), true)
+  assert.equal(await auto.isChecked(), false)
+  assert.equal(await magic.getByText('Sign and pay').count(), 0)
+  assert.deepEqual(
+    await worker.evaluate(key => chrome.storage.session.get(key), scope),
+    {}
+  )
+  console.log(
+    'Draft bound to the original order. Route comparison is manual and Auto Fast Sign stays off'
+  )
   assert.equal(sent, false)
   assert.deepEqual(errors, [])
   console.log(

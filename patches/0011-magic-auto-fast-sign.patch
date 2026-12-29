@@ -455,7 +455,7 @@ index 2054e2e..e9ace34 100644
                <ReviewTerms
                  terms={terms}
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index b1ff151..fb2109c 100644
+index b7cd392..f5df9ec 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
 @@ -10,6 +10,7 @@ import { getColor } from '@lib/ui/theme/getters'
@@ -500,7 +500,7 @@ index b1ff151..fb2109c 100644
  import { GasDetails } from './GasDetails'
  import {
 @@ -50,6 +66,7 @@ import { Review, ReviewInput } from './Review'
- import { focusInvoice, invoiceCurrent, scanInvoice } from './scanInvoice'
+ import { Draft, focusInvoice, invoiceCurrent, scanInvoice } from './scanInvoice'
  import { changePending, Goal, Leg, Pending, readPending } from './session'
  import { track } from './track'
 +import { useMagicPreferences } from './useMagicPreferences'
@@ -524,7 +524,7 @@ index b1ff151..fb2109c 100644
    const controller = useRef<AbortController | null>(null)
    const amount = target ? parseAmount(goal.value, target.decimals) : 0n
    const address = goal.address.trim()
-@@ -106,6 +124,28 @@ export function Magic() {
+@@ -106,6 +124,34 @@ export function Magic() {
    const next = plan?.steps[0]
    const reason = pause && pause.id === pending?.id ? pause.reason : undefined
    const waiting = pending?.phase === 'waiting' && !error && !reason
@@ -548,20 +548,26 @@ index b1ff151..fb2109c 100644
 +  }, [locked, fast, prefs?.enabled])
 +  const route = plan && result && { ...result, steps: plan.steps, amount }
 +  const available =
-+    fast && !locked && goal.pay && !!route && !!prefs && eligible(route, prefs)
++    !goal.manualInvoice &&
++    fast &&
++    !locked &&
++    goal.pay &&
++    !!route &&
++    !!prefs &&
++    eligible(route, prefs)
 +  const automatic = available && (optIn ?? defaultChecked(route, prefs))
    const credit = pending?.leg?.credit
    const creditCoin = coins.find(a => key(a) === credit?.asset)
    useEffect(() => {
-@@ -133,6 +173,7 @@ export function Magic() {
- 
-   const [attempt, setAttempt] = useState(0)
+@@ -135,6 +181,7 @@ export function Magic() {
+   const [draft, setDraft] = useState<Draft>()
+   const choice = useRef<string | undefined>(undefined)
    const [hint, setHint] = useState<keyof typeof c.invoiceIssues | 'reading'>()
 +  const [prompt, setPrompt] = useState(false)
    const [signingStep, setSigningStep] = useState<{
      id: string
      phase: 'review' | 'paused'
-@@ -160,9 +201,10 @@ export function Magic() {
+@@ -162,9 +209,10 @@ export function Magic() {
      }
    }, [tab, ticket])
    function visibleStep() {
@@ -574,7 +580,7 @@ index b1ff151..fb2109c 100644
      if (opening) return 'review'
      if (busy) return pending ? 'replan' : 'search'
      if (pending?.phase === 'done' || pending?.phase === 'failed')
-@@ -235,6 +277,8 @@ export function Magic() {
+@@ -271,6 +319,8 @@ export function Magic() {
      auto.current = false
    }
    function edit(change: Partial<Goal>) {
@@ -583,7 +589,7 @@ index b1ff151..fb2109c 100644
      touch()
      const manual =
        'address' in change ||
-@@ -258,16 +302,20 @@ export function Magic() {
+@@ -294,16 +344,20 @@ export function Magic() {
      update(entry)
    }
    function fail() {
@@ -604,7 +610,7 @@ index b1ff151..fb2109c 100644
      const task = new AbortController()
      controller.current = task
      setError('')
-@@ -356,6 +404,8 @@ export function Magic() {
+@@ -392,6 +446,8 @@ export function Magic() {
      })
      if (signal?.aborted) return false
      if (valid === true) return true
@@ -613,7 +619,7 @@ index b1ff151..fb2109c 100644
      setReview(undefined)
      setResult(undefined)
      setError(valid === false ? c.expired : valid)
-@@ -434,13 +484,82 @@ export function Magic() {
+@@ -470,13 +526,82 @@ export function Magic() {
            }
          : undefined,
      }
@@ -697,7 +703,7 @@ index b1ff151..fb2109c 100644
      const task = new AbortController()
      controller.current = task
      setBusy(true)
-@@ -485,6 +604,7 @@ export function Magic() {
+@@ -521,6 +646,7 @@ export function Magic() {
        .then(async settled => {
          if (!settled || task.signal.aborted) return
          if (typeof settled === 'string' && settled !== 'failed') {
@@ -705,7 +711,7 @@ index b1ff151..fb2109c 100644
            setPause({ id: pending.id, reason: settled })
            return
          }
-@@ -509,7 +629,49 @@ export function Magic() {
+@@ -545,7 +671,49 @@ export function Magic() {
      return () => task.abort()
    }, [pending, creditCoin, c.session, scope, reason])
  
@@ -756,7 +762,7 @@ index b1ff151..fb2109c 100644
      return (
        <Review
          {...review}
-@@ -519,6 +681,8 @@ export function Magic() {
+@@ -555,6 +723,8 @@ export function Magic() {
          update={update}
          fail={fail}
          close={() => {
@@ -765,7 +771,7 @@ index b1ff151..fb2109c 100644
            setReview(undefined)
            if (!review.entry.history.length) void save(review.entry).catch(fail)
          }}
-@@ -727,7 +891,15 @@ export function Magic() {
+@@ -811,7 +981,15 @@ export function Magic() {
                        </Orbit>
                        {pending.leg && (
                          <b>
@@ -782,7 +788,7 @@ index b1ff151..fb2109c 100644
                            {pending.leg.provider && ' · ' + pending.leg.provider}
                          </b>
                        )}
-@@ -794,7 +966,13 @@ export function Magic() {
+@@ -878,7 +1056,13 @@ export function Magic() {
                  </section>
                  {!!pending.history.length && <Receipt entry={pending} />}
                  {(pending.phase === 'review' || pending.phase === 'replan') && (
@@ -797,7 +803,7 @@ index b1ff151..fb2109c 100644
                      {c.retry}
                    </Button>
                  )}
-@@ -873,7 +1051,10 @@ export function Magic() {
+@@ -957,7 +1141,10 @@ export function Magic() {
                            {c.cost}
                            <select
                              value={selected}
@@ -809,7 +815,7 @@ index b1ff151..fb2109c 100644
                            >
                              {result.plans.map((p, i) => (
                                <option key={i} value={i}>
-@@ -939,14 +1120,54 @@ export function Magic() {
+@@ -1023,14 +1210,54 @@ export function Magic() {
                        </section>
                        {(next || goal.pay) && (
                          <>
@@ -1354,7 +1360,7 @@ index 0000000..3494e74
 +  return allowed
 +}
 diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
-index 3e028ca..284ba49 100644
+index f7307d4..42460b1 100644
 --- a/core/ui/vault/swap/magic/copy.ts
 +++ b/core/ui/vault/swap/magic/copy.ts
 @@ -1,6 +1,25 @@
@@ -1383,7 +1389,7 @@ index 3e028ca..284ba49 100644
    invoice: 'Invoice from',
    expired:
      'Could not verify this invoice. Check the original page and payment status before continuing.',
-@@ -91,6 +110,25 @@ const en = {
+@@ -125,6 +144,25 @@ const en = {
      'Exclude assets you want to keep. Network fees may still require native coins.',
  }
  const ru: typeof en = {
@@ -1465,10 +1471,10 @@ index 1ceae01..3df3e68 100644
                </small>
                <b>{amount(s.from, s.input)}</b>
 diff --git a/core/ui/vault/swap/magic/session.ts b/core/ui/vault/swap/magic/session.ts
-index d2e8a41..d179c48 100644
+index 8a04734..11eb8fe 100644
 --- a/core/ui/vault/swap/magic/session.ts
 +++ b/core/ui/vault/swap/magic/session.ts
-@@ -32,6 +32,9 @@ export type Leg = {
+@@ -33,6 +33,9 @@ export type Leg = {
    sender: string
    kind: 'gas' | 'via' | 'swap' | 'send'
    provider?: string

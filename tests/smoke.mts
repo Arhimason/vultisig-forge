@@ -423,6 +423,27 @@ try {
   await readAgain()
   await expect(magic.getByRole('status')).toContainText('recipient address')
   assert.equal(await detected.count(), 0)
+  // The same QR rules apply when a missing network requires a draft.
+  const instruction = invoiceTab.locator('#sum + span + p')
+  const original = await instruction.innerText()
+  await instruction.evaluate(el => (el.textContent = 'Choose a network'))
+  await invoiceLabel('Check details in Magic')
+  const conflict = await invoiceTab.screenshot()
+  await readAgain()
+  await expect(magic.getByRole('status')).toContainText('single payment')
+  const draft = magic.getByTestId('magic-draft')
+  assert.equal(await draft.count(), 0)
+  await withQR(recipient)
+  await expect(draft).toContainText(recipient)
+  await page.evaluate(data => {
+    chrome.tabs.captureVisibleTab = async () => data
+  }, 'data:image/png;base64,' + conflict.toString('base64'))
+  await draft.getByText('ETH · Ethereum').evaluate(button => button.click())
+  await expect(magic.getByRole('status')).toContainText('The invoice changed')
+  assert.equal(await magic.getByPlaceholder('0.00').inputValue(), '')
+  assert.equal(await magic.locator('textarea').inputValue(), '')
+  await instruction.evaluate((el, text) => (el.textContent = text), original)
+  console.log('A conflicting QR blocks both draft discovery and import')
   await invoiceTab.locator('#code').evaluate(el => el.replaceChildren())
   // Hold back a valid second read. Manual typing must win even if both
   // reads were correct and the user stays on the same payment page.

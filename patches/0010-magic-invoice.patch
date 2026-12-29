@@ -50,10 +50,10 @@ index 7317821..c3eafb9 100644
  import { initExtensionBackground } from './common'
 diff --git a/clients/extension/src/background/magicPanel.ts b/clients/extension/src/background/magicPanel.ts
 new file mode 100644
-index 0000000..235f705
+index 0000000..e281e7e
 --- /dev/null
 +++ b/clients/extension/src/background/magicPanel.ts
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,105 @@
 +import type { Pending } from '@core/ui/vault/swap/magic/session'
 +
 +// A primitive message cannot be relayed by the inpage provider's object bridge.
@@ -62,7 +62,7 @@ index 0000000..235f705
 +  const tab = sender.tab
 +  if (
 +    typeof message !== 'string' ||
-+    !/^forge\.magic\.open:[a-f0-9-]{36}$/.test(message) ||
++    !/^forge\.magic\.open:[a-f0-9-]{36}:[a-f0-9-]{36}$/.test(message) ||
 +    sender.id !== chrome.runtime.id ||
 +    sender.frameId !== 0 ||
 +    !sender.url?.startsWith('https://') ||
@@ -77,6 +77,7 @@ index 0000000..235f705
 +  const request = {
 +    tab: tab.id,
 +    documentKey: message.split(':')[1],
++    ticket: message.split(':')[2],
 +    time: Date.now(),
 +  }
 +  void chrome.sidePanel
@@ -226,16 +227,21 @@ index 243023f..d4bdc24 100644
    const frameRef = useRef<HTMLIFrameElement>(null)
 diff --git a/clients/extension/src/components/side-panel/useMagicPanel.ts b/clients/extension/src/components/side-panel/useMagicPanel.ts
 new file mode 100644
-index 0000000..7d80379
+index 0000000..2ae62d8
 --- /dev/null
 +++ b/clients/extension/src/components/side-panel/useMagicPanel.ts
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,70 @@
 +import { useCoreNavigate } from '@core/ui/navigation/hooks/useCoreNavigate'
 +import { useCurrentVaultId } from '@core/ui/storage/currentVaultId'
 +import { useNavigation } from '@lib/ui/navigation/state'
 +import { useEffect, useEffectEvent } from 'react'
 +
-+type Request = { tab: number; documentKey: string; time: number }
++type Request = {
++  tab: number
++  documentKey: string
++  ticket: string
++  time: number
++}
 +
 +export function useMagicPanel(getWindowId: () => Promise<number | undefined>) {
 +  const vault = useCurrentVaultId()
@@ -253,7 +259,7 @@ index 0000000..7d80379
 +      id: 'swap',
 +      state: {
 +        magic: true,
-+        magicSource: { tab: request.tab, documentKey: request.documentKey },
++        magicSource: request,
 +      },
 +    })
 +  })
@@ -297,10 +303,10 @@ index 0000000..7d80379
 +}
 diff --git a/clients/extension/src/content/invoice.ts b/clients/extension/src/content/invoice.ts
 new file mode 100644
-index 0000000..8a674d3
+index 0000000..66274c8
 --- /dev/null
 +++ b/clients/extension/src/content/invoice.ts
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,323 @@
 +import {
 +  addressPattern,
 +  directionControls,
@@ -429,7 +435,7 @@ index 0000000..8a674d3
 +    const elements: Element[] = [],
 +      links: Element[] = []
 +    const page = read(elements, links)
-+    respond(page && { ...page, ticket: badge.ticket(page, elements, links) })
++    respond(page && { ...page, ...badge.offer(page, elements, links) })
 +  })
 +}
 +
@@ -500,15 +506,26 @@ index 0000000..8a674d3
 +        }
 +      continue
 +    }
-+    const hit = document.elementFromPoint(x, y)
-+    if (
-+      !hit ||
-+      !(
-+        el.contains(hit) ||
-+        (hit.contains(el) && getComputedStyle(el).pointerEvents === 'none')
++    // A wrapped inline address has empty space inside its bounding box.
++    // Hit-test the actual lines. A partly obscured destination makes the
++    // whole snapshot unsafe, even if a different address is fully visible.
++    const regions =
++      literal && text.match(addressPattern)
++        ? Array.from(range.getClientRects()).filter(r => r.width && r.height)
++        : [rect]
++    const visible = regions.filter(r => {
++      const hit = document.elementFromPoint(
++        r.left + r.width / 2,
++        r.top + r.height / 2
 +      )
-+    )
-+      continue
++      return (
++        hit &&
++        (el.contains(hit) ||
++          (hit.contains(el) && getComputedStyle(el).pointerEvents === 'none'))
++      )
++    })
++    if (!visible.length) continue
++    if (visible.length !== regions.length) return
 +    if (
 +      el.matches('img,svg,canvas,iframe,[role=img]') &&
 +      Math.min(width, height) >= 64
@@ -564,6 +581,25 @@ index 0000000..8a674d3
 +    checked.add(box)
 +    const full = box.textContent?.trim()
 +    if (!full || full === start || full.length > 90) continue
++    // A complete amount and a receipt status are separate rows.
++    if (numeric && /[a-z]$/i.test(start) && full.startsWith(start)) continue
++    // Keep Magic outside the copy group. Inserting it between the two
++    // controls must not turn the label into an address suffix on reread.
++    const next = elements[i + 1]
++    if (
++      next &&
++      box.contains(next) &&
++      next.closest('button,[role=button]') &&
++      start.match(addressPattern)?.[0] === start &&
++      full.startsWith(start) &&
++      full.slice(start.length).trim() === rows[i + 1].text &&
++      /^(?:copy|copied|копировать|скопировать|скопировано)$/i.test(
++        rows[i + 1].text
++      )
++    ) {
++      elements[i] = box
++      continue
++    }
 +    const price = numeric && /^\d+[.,]\d+(?:\s*[a-z]{2,12})?$/i.test(full)
 +    if (!price && full.match(addressPattern)?.[0] !== full) continue
 +    let end = i + 1
@@ -596,10 +632,10 @@ index 0000000..8a674d3
 +}
 diff --git a/clients/extension/src/content/magicButton.css b/clients/extension/src/content/magicButton.css
 new file mode 100644
-index 0000000..fb283ed
+index 0000000..8ba3f01
 --- /dev/null
 +++ b/clients/extension/src/content/magicButton.css
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,111 @@
 +:host {
 +  all: initial !important;
 +  display: block !important;
@@ -674,6 +710,14 @@ index 0000000..fb283ed
 +button:is([data-phase='attention'], [data-phase='paused'])::before {
 +  content: '!';
 +}
++button[data-phase='check'] {
++  background: #854907;
++}
++button[data-phase='check']::before {
++  content: '⚠︎';
++  color: #ffe499;
++  font-size: 22px;
++}
 +button[data-phase='failed'] {
 +  background: #ab364e;
 +}
@@ -705,24 +749,29 @@ index 0000000..fb283ed
 +}
 diff --git a/clients/extension/src/content/magicButton.ts b/clients/extension/src/content/magicButton.ts
 new file mode 100644
-index 0000000..7c8f83e
+index 0000000..e12f118
 --- /dev/null
 +++ b/clients/extension/src/content/magicButton.ts
-@@ -0,0 +1,402 @@
+@@ -0,0 +1,488 @@
 +import {
 +  amountLabel,
 +  intent,
-+  invoiceNumbers,
++  InvoiceDraft,
++  invoiceHints,
 +  invoiceText,
++  negativeInstruction,
 +  paymentPattern,
++  quotedToken,
 +  recipientLabel,
 +  Snapshot,
++  tickers,
 +} from '@core/ui/vault/swap/magic/invoiceText'
 +
 +import styles from './magicButton.css?inline'
 +
 +const en = {
 +  ready: 'Pay with Magic',
++  check: 'Check details in Magic',
 +  reading: 'Reading invoice…',
 +  search: 'Finding a route…',
 +  route: 'Review route in Magic',
@@ -744,6 +793,7 @@ index 0000000..7c8f83e
 +}
 +const ru: typeof en = {
 +  ready: 'Оплатить через Magic',
++  check: 'Проверить в Magic',
 +  reading: 'Считываем счёт…',
 +  search: 'Ищем маршрут…',
 +  route: 'Маршрут готов',
@@ -765,57 +815,124 @@ index 0000000..7c8f83e
 +}
 +type Phase = keyof typeof en
 +
-+const tickers =
-+  /USDT|USDC|ETH|BTC|SOL|BNB|DAI|TRX|LTC|TON|XRP|DOGE|AVAX|POL|WBTC|WETH|BUSD|FDUSD|PYUSD|USDE|BCH|DASH|RUNE|CACAO|ATOM|DOT|ADA|SUI|ZEC|GRAM/i
 +const possible = new RegExp(
 +  String.raw`\d\s*(?:${tickers.source})|(?:${tickers.source})\s*:?\s*\d`,
 +  'i'
 +)
-+const ticker = new RegExp(String.raw`(?<![a-z_])(?:${tickers.source})\b`, 'gi')
-+
-+// Compare repeated prices as decimal strings, including sub-cent precision.
-+function normalize(value: string) {
-+  const [whole, fraction = ''] = value.split(/[.,]/)
-+  return whole.replace(/^0+(?=\d)/, '') + '.' + fraction.replace(/0+$/, '')
-+}
 +
 +// A local suggestion, independent of the vault. Only Magic can validate the
 +// chain, contract and recipient or read the pixels of a QR after a click.
 +function suggestion(page: Snapshot, elements: Element[], link?: Element) {
 +  const card = invoiceText(page)
 +  if (typeof card === 'string') return card
-+  const { text, fields, anchors, addresses, requests } = card
++  const { fields, anchors, addresses, requests } = card
 +  const request = requests[0]
 +  const labelled = amountLabel.test(fields) && recipientLabel.test(fields)
-+  const assets = fields.match(ticker)
 +  if (new Set(addresses).size > 1) return 'ambiguous'
 +  const row = anchors[0] ?? card.rows.find(r => paymentPattern.test(r.text))
 +  const anchor = link ?? (row && elements[page.rows.indexOf(row)])
 +  if (!anchor) return
-+  if (
-+    !request &&
-+    !(assets && addresses.length && (intent.test(fields) || labelled))
-+  )
-+    return
-+  const amounts = invoiceNumbers({ marked: fields.replace(ticker, '¤') })
-+  if (!amounts || new Set(amounts.map(normalize)).size > 1) return 'ambiguous'
-+  if (!request && !amounts.length) return
++  const { assets, marked, amounts, count, value, warning, mixed, reviewOnly } =
++    invoiceHints(card)
++  const networks = [
++    ...fields
++      .toLowerCase()
++      .matchAll(
++        /\b(?:bep-?20|trc-?20|erc-?20|bsc|polygon|ethereum|tron|base|arbitrum|solana|bitcoin|optimism|avalanche|zksync|litecoin|dogecoin|ton|mantle|blast|sei|cronoschain|hyperliquid|robinhood|cosmos|dash|zcash|osmosis|dydx|terra|terraclassic|noble|akash|thorchain|mayachain|sui|polkadot|bittensor|ripple|cardano|near|qbtc)\b/g
++      ),
++  ]
++  let draft: InvoiceDraft | undefined
++  if (request) {
++    if (count === undefined || count > 1) return 'ambiguous'
++  } else {
++    if (!assets || !addresses[0]) return
++    const payment = intent.test(fields) || labelled
++    const ticker = assets[0].toUpperCase()
++    const native: Record<string, string> = {
++      SOL: 'solana',
++      BTC: 'bitcoin',
++      LTC: 'litecoin',
++      DOGE: 'dogecoin',
++    }
++    const implicit = /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(addresses[0])
++      ? 'tron'
++      : native[ticker]
++    const chains = new Set<string>()
++    if (implicit) chains.add(implicit)
++    const forbidden = new Set<string>()
++    for (const n of networks) {
++      const chain = n[0]
++        .replace(/^bep-?20$/, 'bsc')
++        .replace(/^trc-?20$/, 'tron')
++        .replace(/^erc-?20$/, 'ethereum')
++      const before = fields.slice(0, n.index)
++      if (/\bnot (?:on |via )?$/i.test(before)) return 'ambiguous'
++      if (negativeInstruction.test(before)) forbidden.add(chain)
++      else chains.add(chain)
++    }
++    if (
++      [...forbidden].some(chain => chains.has(chain)) ||
++      marked
++        .split('¤')
++        .slice(0, -1)
++        .some(part => negativeInstruction.test(part))
++    )
++      return 'ambiguous'
++    const uncertainNetwork =
++      chains.size !== 1 ||
++      (networks.length > 0 && networks.every(n => /^erc-?20$/.test(n[0])))
++    if (assets.some(asset => asset.toUpperCase() !== ticker)) return 'ambiguous'
++    if (!value || !payment || uncertainNetwork || reviewOnly) {
++      // An explicit payment can still be useful without an exact amount.
++      // Keep malformed numbers and standalone fees out of the form.
++      const standalone =
++        /^\s*(?:\d+(?:[.,]\d+)?\s*¤|¤\s*:?\s*\d+(?:[.,]\d+)?)\s*(?:·?\s*(?:copy|copied|копировать|скопировано))?\s*$/i.test(
++          marked
++        )
++      const labelledPrice =
++        amountLabel.test(fields) ||
++        /\b(?:total|due|invoice|deposit|checkout)\b|итого|сч[её]т|пополн/i.test(
++          fields
++        )
++      const approximate =
++        /[~≈]|\b(?:about|approx(?:imately)?|aprox(?:imadamente)?)\b|примерно|около/i.test(
++          marked
++        )
++      const context =
++        payment ||
++        recipientLabel.test(fields) ||
++        /\btransfer\b|перевод/i.test(fields)
++      const partial =
++        mixed ||
++        !/[\d|]/.test(marked.replace(/\b(?:erc|trc|bep)20\b/gi, '')) ||
++        approximate ||
++        /\d\s*¤.*(?:\bfee|комиссия)/i.test(marked)
++      if (
++        warning ||
++        !(
++          labelledPrice ||
++          (context && (value || partial)) ||
++          (value && standalone)
++        )
++      )
++        return 'ambiguous'
++      draft = {
++        address: addresses[0],
++        ticker,
++        value,
++      }
++    }
++  }
 +  return {
 +    anchor,
++    draft,
 +    identity: [
 +      page.documentKey,
 +      request,
 +      addresses[0],
-+      amounts.join(','),
++      draft ? 'check:' + fields : amounts?.join(','),
 +      assets?.join(','),
-+      text
-+        .match(/(?:network|сеть|red|rede)\s*:?\s*\b(?:eth|trx|sol)\b/gi)
-+        ?.join(','),
-+      text
-+        .match(
-+          /\b(?:bep[ -]?20|trc[ -]?20|erc[ -]?20|bsc|polygon|ethereum|tron|base|arbitrum|solana|bitcoin|optimism|avalanche|zksync|litecoin|dogecoin)\b/gi
-+        )
-+        ?.join(','),
++      networks.map(n => n[0]).join(','),
 +    ].join('|'),
 +  }
 +}
@@ -860,6 +977,7 @@ index 0000000..7c8f83e
 +    button.disabled = ['opening', 'done', 'processing', 'paid'].includes(phase)
 +  }
 +  let identity = ''
++  let draft: InvoiceDraft | undefined
 +  let ticket: string | undefined
 +  let statusTicket: string | undefined
 +  let task: Phase | undefined
@@ -868,6 +986,7 @@ index 0000000..7c8f83e
 +  let timeout: number | undefined
 +  function reset() {
 +    identity = ''
++    draft = undefined
 +    ticket = statusTicket = undefined
 +    task = view = undefined
 +    panel = undefined
@@ -884,7 +1003,7 @@ index 0000000..7c8f83e
 +        view === 'attention')
 +    )
 +      return setPhase(view)
-+    setPhase(task ?? view ?? 'ready')
++    setPhase(task ?? view ?? (draft ? 'check' : 'ready'))
 +  }
 +  chrome.runtime.onConnect.addListener(port => {
 +    if (
@@ -938,8 +1057,10 @@ index 0000000..7c8f83e
 +      ) &&
 +      !possible.test(text) &&
 +      !(
-+        /amount|importe|cantidad|valor|сумм|к оплате/i.test(text) &&
-+        tickers.test(text)
++        /address|recipient|адрес|получател|transfer|перевод|amount|importe|cantidad|valor|сумм|оплат|deposit|invoice|пополн|сч[её]т|send|pay|отправ|переведите|checkout|top[ -]?up|total|итого/i.test(
++          text
++        ) &&
++        (tickers.test(text) || quotedToken.test(text))
 +      ) &&
 +      !document.querySelector('input[readonly],textarea[readonly]') &&
 +      !paymentPattern.test(text) &&
@@ -967,7 +1088,8 @@ index 0000000..7c8f83e
 +    if (found.identity !== identity) {
 +      reset()
 +      identity = found.identity
-+      setPhase('ready')
++      draft = found.draft
++      render()
 +    }
 +    ticket ??= crypto.randomUUID()
 +    // Keep the button outside copy controls and horizontal input groups.
@@ -1011,7 +1133,7 @@ index 0000000..7c8f83e
 +      }, 8000)
 +    }
 +    void chrome.runtime
-+      .sendMessage('forge.magic.open:' + documentKey)
++      .sendMessage('forge.magic.open:' + documentKey + ':' + ticket)
 +      .catch(() => false)
 +      .then(ok => {
 +        if (!ok && ticket === previous && button.dataset.phase === 'opening')
@@ -1095,8 +1217,16 @@ index 0000000..7c8f83e
 +    .get('magicOnPages')
 +    .then(s => toggle(s.magicOnPages))
 +  return {
-+    ticket: (page: Snapshot, elements: Element[], links: Element[]) =>
-+      refresh(page, elements, links) && ticket,
++    offer: (page: Snapshot, elements: Element[], links: Element[]) => {
++      if (enabled)
++        return refresh(page, elements, links) ? { ticket, draft } : undefined
++      // The preference hides the page button. A manual read from Magic can
++      // still review visible details, without a ticket or any click authority.
++      if (document.visibilityState !== 'visible') return
++      const found = suggestion(page, elements, links[0])
++      if (found && typeof found !== 'string' && found.draft)
++        return { draft: found.draft }
++    },
 +    update: (id: string, phase: Phase) => {
 +      if (
 +        !id ||
@@ -1174,19 +1304,24 @@ index ceb2d03..8c843a4 100644
          // Required, NOT redundant: `wasm()` emits top-level `await` for WASM
          // instantiation, and without `topLevelAwait()` the background service
 diff --git a/core/ui/navigation/CoreView.ts b/core/ui/navigation/CoreView.ts
-index cb07912..ff7c36d 100644
+index cb07912..b5cd536 100644
 --- a/core/ui/navigation/CoreView.ts
 +++ b/core/ui/navigation/CoreView.ts
-@@ -128,6 +128,7 @@ export type CoreView =
+@@ -128,6 +128,12 @@ export type CoreView =
        id: 'swap'
        state: {
          magic?: boolean
-+        magicSource?: { tab: number; documentKey: string }
++        magicSource?: {
++          tab: number
++          documentKey: string
++          ticket: string
++          time: number
++        }
          fromCoin?: CoinKey
          toCoin?: CoinKey
          fromAmount?: bigint
 diff --git a/core/ui/vault/swap/magic/Magic.tsx b/core/ui/vault/swap/magic/Magic.tsx
-index d2d7c03..b1ff151 100644
+index d2d7c03..b7cd392 100644
 --- a/core/ui/vault/swap/magic/Magic.tsx
 +++ b/core/ui/vault/swap/magic/Magic.tsx
 @@ -1,6 +1,7 @@
@@ -1209,7 +1344,7 @@ index d2d7c03..b1ff151 100644
  import { deadline, readBalance, search } from './portfolio'
  import { label, money, Receipt } from './Receipt'
  import { Review, ReviewInput } from './Review'
-+import { focusInvoice, invoiceCurrent, scanInvoice } from './scanInvoice'
++import { Draft, focusInvoice, invoiceCurrent, scanInvoice } from './scanInvoice'
  import { changePending, Goal, Leg, Pending, readPending } from './session'
  import { track } from './track'
  
@@ -1221,17 +1356,19 @@ index d2d7c03..b1ff151 100644
    const { t } = useTranslation()
    const vault = useCurrentVault()
    const walletCore = useAssertWalletCore()
-@@ -127,8 +131,117 @@ export function Magic() {
+@@ -127,8 +131,153 @@ export function Magic() {
      }
    }, [scope, c.error])
  
 +  const [attempt, setAttempt] = useState(0)
++  const [draft, setDraft] = useState<Draft>()
++  const choice = useRef<string | undefined>(undefined)
 +  const [hint, setHint] = useState<keyof typeof c.invoiceIssues | 'reading'>()
 +  const [signingStep, setSigningStep] = useState<{
 +    id: string
 +    phase: 'review' | 'paused'
 +  }>()
-+  const source = goal.source
++  const source = goal.source ?? (hint ? magicSource : undefined)
 +  const tab = source?.tab
 +  const ticket = source?.ticket
 +  const port = useRef<chrome.runtime.Port | undefined>(undefined)
@@ -1283,7 +1420,9 @@ index d2d7c03..b1ff151 100644
 +        setHint(reason)
 +    }
 +    let issue: keyof typeof c.invoiceIssues = 'unavailable'
-+    const onIssue = (reason: keyof typeof c.invoiceIssues) => {
++    let preview: Draft | undefined
++    const onIssue = (reason: keyof typeof c.invoiceIssues, offer?: Draft) => {
++      preview = offer
 +      issue = reason
 +    }
 +    const invoice = await deadline(
@@ -1291,6 +1430,36 @@ index d2d7c03..b1ff151 100644
 +      4500
 +    )
 +    if (signal.aborted || touched.current) return
++    // Selecting a network re-reads the original offer. Never turn a
++    // changed draft into an automatic search or a wallet modification.
++    const asset = choice.current
++    choice.current = undefined
++    if (asset) {
++      setDraft(undefined)
++      if (
++        !preview ||
++        !draft ||
++        !preview.assets.includes(asset) ||
++        preview.source.tab !== draft.source.tab ||
++        preview.source.origin !== draft.source.origin ||
++        preview.source.documentKey !== draft.source.documentKey ||
++        preview.source.ticket !== draft.source.ticket ||
++        preview.source.qr !== draft.source.qr ||
++        preview.address !== draft.address ||
++        preview.value !== draft.value ||
++        preview.ticker !== draft.ticker
++      )
++        return explain('changed')
++      edit({
++        asset,
++        address: preview.address,
++        value: preview.value,
++        manualInvoice: true,
++      })
++      return
++    }
++    setDraft(preview)
++    if (preview) return setHint('ambiguous')
 +    if (!invoice) return explain(issue)
 +    const coin = coins.find(a => key(a) === invoice.asset)
 +    if (
@@ -1306,7 +1475,7 @@ index d2d7c03..b1ff151 100644
 +      return explain('invalid-recipient')
 +    setHint(undefined)
 +    auto.current = true
-+    setGoal({ ...goal, ...invoice })
++    setGoal({ ...goal, manualInvoice: false, ...invoice })
 +  })
 +  useEffect(() => {
 +    if (!loaded || pending || touched.current || goal.source) return
@@ -1324,6 +1493,8 @@ index d2d7c03..b1ff151 100644
 +    calculate()
 +  }, [goal.source, prices.isPending])
 +  function touch() {
++    choice.current = undefined
++    setDraft(undefined)
 +    setHint(undefined)
 +    touched.current = true
 +    auto.current = false
@@ -1340,7 +1511,7 @@ index d2d7c03..b1ff151 100644
      setResult(undefined)
      setError('')
      select(0)
-@@ -149,6 +262,7 @@ export function Magic() {
+@@ -149,6 +298,7 @@ export function Magic() {
      setError(c.session)
    }
    async function clear() {
@@ -1348,7 +1519,7 @@ index d2d7c03..b1ff151 100644
      await save(pending)
      if (pending?.phase === 'done') edit({ value: '', address: '' })
    }
-@@ -231,12 +345,30 @@ export function Magic() {
+@@ -231,12 +381,30 @@ export function Magic() {
      }
    }
  
@@ -1379,7 +1550,7 @@ index d2d7c03..b1ff151 100644
      const { steps } = value.plans[index]
      const step = steps[0]
      const { dest, fee, sendGas, assets } = value
-@@ -382,6 +514,8 @@ export function Magic() {
+@@ -382,6 +550,8 @@ export function Magic() {
        <Review
          {...review}
          scope={scope}
@@ -1388,7 +1559,23 @@ index d2d7c03..b1ff151 100644
          update={update}
          fail={fail}
          close={() => {
-@@ -394,8 +528,39 @@ export function Magic() {
+@@ -391,11 +561,90 @@ export function Magic() {
+       />
+     )
+ 
++  const choices = draft
++    ? coins.filter(
++        coin =>
++          draft.assets.includes(key(coin)) &&
++          !validateSendReceiver({
++            receiverAddress: draft.address,
++            chain: coin.chain,
++            senderAddress: coin.address,
++            walletCore,
++            t,
++          })
++      )
++    : []
    return (
      <PageContent scrollable data-testid="magic">
        <Body>
@@ -1400,8 +1587,39 @@ index d2d7c03..b1ff151 100644
 +          !goal.address &&
 +          !goal.value && (
 +            <div className="readInvoice">
-+              {hint && hint !== 'reading' && (
-+                <small role="status">{c.invoiceIssues[hint]}</small>
++              {draft && hint === 'ambiguous' ? (
++                <section data-testid="magic-draft">
++                  <strong role="status">⚠︎ {c.checkDetails}</strong>
++                  <small>
++                    <bdi>{draft.source.origin}</bdi>
++                  </small>
++                  <b>
++                    {draft.value} {draft.ticker}
++                  </b>
++                  <bdi>{draft.address}</bdi>
++                  <small>
++                    {!draft.value && c.enterAmount}{' '}
++                    {choices.length ? c.pickNetwork : c.noNetwork}
++                  </small>
++                  {choices.map(coin => (
++                    <Button
++                      key={key(coin)}
++                      kind="outlined"
++                      onClick={() => {
++                        choice.current = key(coin)
++                        setHint('reading')
++                        setAttempt(n => n + 1)
++                      }}
++                    >
++                      {label(coin)}
++                    </Button>
++                  ))}
++                </section>
++              ) : (
++                hint &&
++                hint !== 'reading' && (
++                  <small role="status">{c.invoiceIssues[hint]}</small>
++                )
 +              )}
 +              <Button
 +                kind="outlined"
@@ -1410,6 +1628,7 @@ index d2d7c03..b1ff151 100644
 +                disabled={hint === 'reading'}
 +                onClick={() => {
 +                  touched.current = false
++                  choice.current = undefined
 +                  setHint('reading')
 +                  setAttempt(n => n + 1)
 +                }}
@@ -1418,6 +1637,9 @@ index d2d7c03..b1ff151 100644
 +              </Button>
 +            </div>
 +          )}
++        {goal.manualInvoice && goal.pay && !pending && (
++          <small role="status">⚠︎ {c.manualInvoice}</small>
++        )}
          {loaded && !pending && (
 -          <fieldset disabled={busy} inert={busy}>
 +          <fieldset
@@ -1429,7 +1651,7 @@ index d2d7c03..b1ff151 100644
              <div className="mode">
                {[true, false].map(pay => (
                  <button
-@@ -513,7 +678,36 @@ export function Magic() {
+@@ -513,7 +762,36 @@ export function Magic() {
              </details>
            </fieldset>
          )}
@@ -1467,7 +1689,7 @@ index d2d7c03..b1ff151 100644
          {pending && !busy ? (
            <>
              {pending.phase === 'done' ? (
-@@ -763,9 +957,16 @@ export function Magic() {
+@@ -763,9 +1041,16 @@ export function Magic() {
                <Button
                  kind={result ? 'secondary' : 'primary'}
                  disabled={!amount || !target || (goal.pay && !address)}
@@ -1486,7 +1708,7 @@ index d2d7c03..b1ff151 100644
                </Button>
              </>
            )
-@@ -826,6 +1027,7 @@ const Body = styled.div`
+@@ -826,6 +1111,7 @@ const Body = styled.div`
    padding-bottom: 16px;
    overflow-wrap: anywhere;
  
@@ -1572,10 +1794,10 @@ index 614672b..682bf85 100644
            if (!('txs' in result) || !locked.leg) {
              fail()
 diff --git a/core/ui/vault/swap/magic/copy.ts b/core/ui/vault/swap/magic/copy.ts
-index f477ed0..bc1a4da 100644
+index f477ed0..f7307d4 100644
 --- a/core/ui/vault/swap/magic/copy.ts
 +++ b/core/ui/vault/swap/magic/copy.ts
-@@ -1,6 +1,40 @@
+@@ -1,6 +1,48 @@
  import { useTranslation } from 'react-i18next'
  
  const en = {
@@ -1587,6 +1809,14 @@ index f477ed0..bc1a4da 100644
 +  retryInvoice:
 +    'Payment paused. Magic could not read the invoice. Make sure the invoice is visible, then recalculate the route.',
 +  openInvoice: 'Show payment tab',
++  checkDetails: 'Check payment details',
++  enterAmount: 'Enter the exact amount yourself.',
++  pickNetwork:
++    'Check the address and select the payment network to fill the form.',
++  noNetwork:
++    'No matching asset is available. Check the network and token in Wallet.',
++  manualInvoice:
++    'Draft only. Check the amount, network and address. Each step requires manual signing.',
 +  readInvoice: 'Read invoice from tab',
 +  reading: 'Reading invoice…',
 +  invoiceIssues: {
@@ -1616,7 +1846,7 @@ index f477ed0..bc1a4da 100644
    surplus: 'Any excess stays in your wallet.',
    fast: 'Quick',
    deep: 'Extended',
-@@ -83,6 +117,40 @@ const en = {
+@@ -83,6 +125,46 @@ const en = {
      'Exclude assets you want to keep. Network fees may still require native coins.',
  }
  const ru: typeof en = {
@@ -1628,6 +1858,12 @@ index f477ed0..bc1a4da 100644
 +  retryInvoice:
 +    'Оплата приостановлена. Не удалось прочитать счёт. Убедитесь, что реквизиты видны, и пересчитайте маршрут.',
 +  openInvoice: 'Открыть вкладку оплаты',
++  checkDetails: 'Проверьте реквизиты',
++  enterAmount: 'Введите точную сумму вручную.',
++  pickNetwork: 'Сверьте адрес и выберите сеть платежа, чтобы заполнить форму.',
++  noNetwork: 'Нет подходящего актива. Проверьте сеть и монету в кошельке.',
++  manualInvoice:
++    'Это черновик. Сверьте сумму, сеть и адрес. Каждый шаг нужно подписать вручную.',
 +  readInvoice: 'Считать реквизиты со вкладки',
 +  reading: 'Читаю реквизиты…',
 +  invoiceIssues: {
@@ -1659,11 +1895,12 @@ index f477ed0..bc1a4da 100644
    deep: 'Расширенный',
 diff --git a/core/ui/vault/swap/magic/invoice.ts b/core/ui/vault/swap/magic/invoice.ts
 new file mode 100644
-index 0000000..8cc9839
+index 0000000..d4cc067
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/invoice.ts
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,348 @@
 +import { Chain, EvmChain } from '@vultisig/core-chain/Chain'
++import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
 +import { getEvmNumericChainId } from '@vultisig/core-chain/chains/evm/chainInfo'
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +import { chainFeeCoin } from '@vultisig/core-chain/coin/chainFeeCoin'
@@ -1673,9 +1910,11 @@ index 0000000..8cc9839
 +  addressPattern,
 +  amountLabel,
 +  intent,
++  invoiceHints,
 +  invoiceNumbers,
 +  invoiceText,
 +  needsNote,
++  negativeInstruction,
 +  recipientLabel,
 +  Snapshot,
 +} from './invoiceText'
@@ -1786,6 +2025,59 @@ index 0000000..8cc9839
 +  return items[0]
 +}
 +
++// Review choices are limited to existing, known assets. Never infer a
++// network from the contents of the vault or add a token for a draft.
++export function draftAssets(page: Snapshot, coins: AccountCoin[]) {
++  const draft = page.draft
++  if (!draft) return []
++  const card = invoiceText({ ...page, draft: undefined })
++  if (
++    typeof card === 'string' ||
++    card.requests.length ||
++    !card.addresses.length ||
++    card.addresses.some(a => a !== draft.address)
++  )
++    return []
++  const hints = invoiceHints(card)
++  if (
++    !hints.assets ||
++    hints.assets.some(a => a.toUpperCase() !== draft.ticker) ||
++    hints.warning ||
++    draft.value !== hints.value ||
++    coins.some(
++      c => sameId(c.address, draft.address) || sameId(c.id, draft.address)
++    )
++  )
++    return []
++  const chains = new Set(
++    [...card.fields.matchAll(networks)].map(m =>
++      networkNames.get(m[0].toLowerCase())
++    )
++  )
++  if (/\berc-?20\b/i.test(card.fields)) chains.add(Chain.Ethereum)
++  return coins
++    .filter(c => {
++      if (
++        c.isHidden ||
++        !c.address ||
++        c.ticker.toUpperCase() !== draft.ticker ||
++        (chains.size && !chains.has(c.chain)) ||
++        (draft.address.startsWith('0x') && !isChainOfKind(c.chain, 'evm')) ||
++        (draft.value && !parseAmount(draft.value, c.decimals))
++      )
++        return false
++      const trusted = [chainFeeCoin[c.chain], ...knownTokens[c.chain]].filter(
++        a => a.ticker.toUpperCase() === draft.ticker
++      )
++      return (
++        trusted.length === 1 &&
++        sameId(trusted[0].id, c.id) &&
++        trusted[0].decimals === c.decimals
++      )
++    })
++    .map(key)
++}
++
 +export type InvoiceIssue =
 +  | 'changed'
 +  | 'required-note'
@@ -1805,6 +2097,7 @@ index 0000000..8cc9839
 +) {
 +  const card = invoiceText(page)
 +  if (typeof card === 'string') return issue(card)
++  if (card.uncertain) return issue('ambiguous')
 +  const { text, rows, requests, addresses: matches, fields } = card
 +  const addresses: string[] = []
 +  if (qr.length > 1) return issue('ambiguous')
@@ -1833,30 +2126,17 @@ index 0000000..8cc9839
 +  if (!address || addresses.some(a => !sameId(a, address)))
 +    return issue('invalid-recipient')
 +  if (/[a-z0-9]{4,}(?:…|\.{2,})[a-z0-9]{2,}/i.test(text)) return
-+  const aliases: Record<string, string> = {
-+    ETH: 'Ethereum',
-+    SOL: 'Solana',
-+    TRX: 'Tron',
-+  }
-+  const body = fields
-+    .replace(
-+      /\b(\d+(?:[.,]\d+)?)([a-z]{2,12})\b/gi,
-+      (word, value: string, code: string) =>
-+        symbols.has(code.toUpperCase()) ? value + ' ' + code : word
-+    )
-+    .replace(
-+      /(\bnetwork|сеть|\bred|\brede)(?:\s*:\s*|\s+)(eth|sol|trx)\b/gi,
-+      (_, label, symbol: string) => label + ' ' + aliases[symbol.toUpperCase()]
-+    )
-+    .replace(/\bbnb (?:smart )?chain\b/gi, 'BSC')
++  const body = fields.replace(
++    /\b(\d+(?:[.,]\d+)?)([a-z]{2,12})\b/gi,
++    (word, value: string, code: string) =>
++      symbols.has(code.toUpperCase()) ? value + ' ' + code : word
++  )
 +  if (
 +    /0x[\da-f]+|¤|\b(?:base fee|base price|near you|no (?:usar|enviar|utilizar)|não (?:use|envie|utilize))\b/i.test(
 +      body
 +    )
 +  )
 +    return
-+  const warning =
-+    /(?:\b(?:do not|don['’]t|never) (?:send|pay|use|transfer)|не (?:отправляйте|платите|используйте|переводите))[^.;!?]{0,96}$/i
 +  const chains: Chain[] = []
 +  const forbidden = new Set<Chain>()
 +  for (const match of body.matchAll(networks)) {
@@ -1864,7 +2144,7 @@ index 0000000..8cc9839
 +    if (!network) continue
 +    const prefix = body.slice(0, match.index)
 +    if (/\bnot (?:on |via )?$/i.test(prefix)) return issue('network-unclear')
-+    if (warning.test(prefix)) forbidden.add(network)
++    if (negativeInstruction.test(prefix)) forbidden.add(network)
 +    else chains.push(network)
 +  }
 +  if (request) chains.push(request.chain)
@@ -1919,7 +2199,7 @@ index 0000000..8cc9839
 +    marked
 +      .split('¤')
 +      .slice(0, -1)
-+      .some(part => warning.test(part))
++      .some(part => negativeInstruction.test(part))
 +  )
 +    return issue('network-unclear')
 +  const numbers = invoiceNumbers({ marked, networkNames })
@@ -1969,12 +2249,18 @@ index 0000000..8cc9839
 +}
 diff --git a/core/ui/vault/swap/magic/invoiceText.ts b/core/ui/vault/swap/magic/invoiceText.ts
 new file mode 100644
-index 0000000..cc0d322
+index 0000000..340fd9f
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/invoiceText.ts
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,341 @@
 +// Shared visible-text checks. The content script must not import wallet or SDK code.
++export type InvoiceDraft = {
++  ticker: string
++  address: string
++  value: string
++}
 +export type Snapshot = {
++  draft?: InvoiceDraft
 +  documentKey: string
 +  rows: { text: string; x: number; y: number; group?: number }[]
 +  links: string[]
@@ -1991,6 +2277,11 @@ index 0000000..cc0d322
 +// Require a word boundary once the visible rows have been separated.
 +export const paymentPattern = /(?:bitcoin|ethereum|solana):[^\s]+/i
 +const uris = new RegExp('\\b' + paymentPattern.source, 'gi')
++export const tickers =
++  /USDT|USDC|ETH|BTC|SOL|BNB|DAI|TRX|LTC|TON|XRP|DOGE|AVAX|POL|WBTC|WETH|BUSD|FDUSD|PYUSD|USDE|BCH|DASH|RUNE|CACAO|ATOM|DOT|ADA|SUI|ZEC|GRAM|MNT|CRO|HYPE|SEI|OSMO|DYDX|LUNA|LUNC|AKT|TAO|NEAR|QBTC/i
++const ticker = new RegExp(String.raw`(?<![a-z_])(?:${tickers.source})\b`, 'gi')
++export const negativeInstruction =
++  /(?:\b(?:do not|don['’]t|never) (?:send|pay|use|transfer)|не (?:отправляйте|платите|используйте|переводите))(?:[^.;!?]|\.(?=\d)){0,96}$/i
 +export const intent =
 +  /\b(?:pay|payment|invoice|send|deposit|checkout|top[ -]?up|pagar|enviar|pagamento)\b|оплат|сч[её]т|отправ|переведите|пополн/i
 +export const amountLabel = /\b(?:amount|importe|cantidad|valor)\b|сумм/i
@@ -2000,7 +2291,7 @@ index 0000000..cc0d322
 +const fiatValue =
 +  /(?:(?:[$€£₽]|USD|EUR|GBP|RUB)\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:USD|EUR|GBP|RUB|₽))/
 +const fiat = new RegExp(
-+  '^((?:(?:payment|pay|amount(?: due)?|price|total|due|к оплате|сумма|цена)[ :]+)?)' +
++  '^((?:(?:invoice|payment|pay|amount(?: due)?|price|total|due|к оплате|сумма|цена)[ :]+)?)' +
 +    fiatValue.source +
 +    '$',
 +  'i'
@@ -2020,6 +2311,7 @@ index 0000000..cc0d322
 +
 +export function invoiceText(page: Snapshot) {
 +  if (page.blocked) return page.blocked
++  if (page.draft) return 'ambiguous'
 +  // Exclude presets and old receipts only when all visible destinations
 +  // belong to one payment block. Never pick one of two different addresses.
 +  const anchors = page.rows.filter(row => row.text.match(addressPattern))
@@ -2028,11 +2320,11 @@ index 0000000..cc0d322
 +    group !== undefined && anchors.every(row => row.group === group)
 +      ? page.rows.filter(row => row.group === group)
 +      : []
-+  const rows = card.some(row =>
-+    /\b(send|pay|invoice|payment|amount)\b|оплат|отправ|сумм/i.test(row.text)
-+  )
-+    ? card
-+    : page.rows
++  const rows =
++    card.some(row => intent.test(row.text) || amountLabel.test(row.text)) &&
++    card.some(row => row.text.replace(addressPattern, ' ').match(ticker))
++      ? card
++      : page.rows
 +  // A merchant asking for the transaction ID after a delay is not
 +  // requesting a reference to be included in the transfer.
 +  const instructions = page.rows
@@ -2083,6 +2375,15 @@ index 0000000..cc0d322
 +    })
 +    .join(' ')
 +    .replace(/\s+/g, ' ')
++    // A service description following a fiat quote is not another
++    // transfer. Preserve all words that could name a network or asset.
++    .replace(
++      new RegExp(
++        String.raw`(?:${fiatValue.source}|\|)\s*\+\s*((?:[a-z]+\s+){0,3})fee(?=[\s.!·)]|$)`,
++        'gi'
++      ),
++      ' | $1 | '
++    )
 +    .replace(estimate, ' | ')
 +    .replace(/(\d) *: *(?=\d)/g, '$1:')
 +  // A status banner may sit above the card. Keep unrelated receipts in
@@ -2122,20 +2423,28 @@ index 0000000..cc0d322
 +  if (requests.some(needsNote)) return 'required-note'
 +  const text = visible.replace(uris, ' ')
 +  const addresses = text.match(addressPattern) ?? []
++  const aliases: Record<string, string> = {
++    ETH: 'Ethereum',
++    SOL: 'Solana',
++    TRX: 'Tron',
++  }
 +  const fields = text
 +    .replace(addressPattern, ' ')
++    .replace(
++      /(\bnetwork|\bchain|сеть|\bred|\brede)(?:\s*:\s*|\s+)(eth|sol|trx)\b/gi,
++      (_, label, symbol: string) => label + ' ' + aliases[symbol.toUpperCase()]
++    )
++    .replace(/\bbnb (?:smart )?chain\b/gi, 'BSC')
 +    .replace(/\b(?:bep|trc|erc)[ -]20\b/gi, code => code.replace(/[ -]/, ''))
-+    .replace(/\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b/g, ' | ')
++    .replace(/\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b/g, ' · ')
 +  // A split decimal that could not be reconstructed from one visible
 +  // container must not contribute either half as an integer payment.
 +  if (/\d(?:\s+[.,]\s*|[.,]\s+)\d/.test(fields)) return 'ambiguous'
-+  if (
-+    /(?:^|\s)(?:\d+(?:[.,]\d+)?|[A-Z]{2,12})\s*=\s*[$€£₽\d|]|(?:^|\s)(?:or|to receive|или|o|ou)\s+[$€£₽]?\d|(?:\bapprox(?:imately)?\.?|около|примерно|aprox(?:imadamente)?\.?|\brate|курс)\s*:?\s*\d/i.test(
++  const uncertain =
++    /(?:^|\s)(?:\d+(?:[.,]\d+)?|[A-Z]{2,12})\s*=\s*[$€£₽\d|]|(?:^|\s)(?:or|to receive|или|o|ou)\s+[$€£₽]?\d|(?:\bapprox(?:imately)?\.?|\babout|около|примерно|aprox(?:imadamente)?\.?|\brate|курс)\s*:?\s*\d/i.test(
 +      fields
 +    )
-+  )
-+    return 'ambiguous'
-+  return { text, rows, anchors, fields, addresses, requests }
++  return { uncertain, text, rows, anchors, fields, addresses, requests }
 +}
 +
 +// Both the page and the wallet use the same price boundaries. The caller
@@ -2225,19 +2534,81 @@ index 0000000..cc0d322
 +    return
 +  return numbers
 +}
++
++// A ticker outside the page script's short list requires manual review.
++// The wallet independently restricts the choices to known token contracts.
++export const quotedToken = /\d\s+([A-Z][A-Z0-9]{2,11})\b/
++
++// Use the same price evidence for the page button and the wallet's draft.
++// Do not round quantities to floating-point numbers when comparing repeats.
++export function invoiceHints({
++  fields,
++  uncertain,
++}: {
++  fields: string
++  uncertain: boolean
++}) {
++  const named =
++    !fields.match(ticker) && (intent.test(fields) || amountLabel.test(fields))
++      ? fields.match(quotedToken)?.[1]
++      : undefined
++  const reviewOnly =
++    !!named &&
++    !/^(?:ERC20|TRC20|BEP20|BSC|FEE|GAS|MIN|MAX|VIA|FOR|COPY)$/.test(named) &&
++    !(/^[A-Z]{3}$/.test(named) && fiatNames.of(named))
++  const symbols = reviewOnly ? new RegExp('\\b' + named + '\\b', 'g') : ticker
++  const marked = fields.replace(symbols, '¤')
++  const all =
++    /¤[.-](?!(?:bep|trc|erc)20\b)[a-z0-9]|[a-z0-9][./-]¤|¤\s*\/(?![ ]*(?:bep|trc|erc)20\b)/i.test(
++      marked
++    )
++      ? null
++      : fields.match(symbols)
++  const mixed = new Set(all?.map(a => a.toUpperCase())).size > 1
++  // A fee or balance denominated in a second token may explain the extra
++  // ticker. This can recover a draft only, never an amount to transfer.
++  const assets = mixed
++    ? fields
++        .replace(
++          /(?:\bfee|\bgas(?: estimate)?|\bbalance|комиссия(?: сети)?|баланс)\s*:?\s*\d+(?:[.,]\d+)?\s*[a-z]{2,12}\b/gi,
++          ' '
++        )
++        .match(ticker)
++    : all
++  const amounts = uncertain ? undefined : invoiceNumbers({ marked })
++  const count =
++    amounts &&
++    new Set(
++      amounts.map(value => {
++        const [whole, fraction = ''] = value.split(/[.,]/)
++        return (
++          whole.replace(/^0+(?=\d)/, '') + '.' + fraction.replace(/0+$/, '')
++        )
++      })
++    ).size
++  const value =
++    !mixed && count === 1 && amounts ? amounts[0].replace(',', '.') : ''
++  const warning =
++    /\b(?:never|do not|don['’]t|no (?:usar|enviar)|não (?:use|envie))\b|не (?:отправляйте|платите|используйте|переводите)/i.test(
++      fields
++    )
++  return { assets, marked, amounts, count, value, warning, mixed, reviewOnly }
++}
 diff --git a/core/ui/vault/swap/magic/scanInvoice.ts b/core/ui/vault/swap/magic/scanInvoice.ts
 new file mode 100644
-index 0000000..c250c5e
+index 0000000..7df9382
 --- /dev/null
 +++ b/core/ui/vault/swap/magic/scanInvoice.ts
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,202 @@
 +import type { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
 +
-+import { detectInvoice, InvoiceIssue } from './invoice'
-+import type { Snapshot } from './invoiceText'
++import { detectInvoice, draftAssets, InvoiceIssue } from './invoice'
++import type { InvoiceDraft, Snapshot } from './invoiceText'
 +import type { Goal } from './session'
 +
 +type Source = NonNullable<Goal['source']>
++
++export type Draft = InvoiceDraft & { source: Source; assets: string[] }
 +
 +class RetryInvoice extends Error {}
 +
@@ -2319,8 +2690,8 @@ index 0000000..c250c5e
 +// the original document. Only discovery depends on the currently selected tab.
 +export async function scanInvoice(
 +  coins: AccountCoin[],
-+  expected?: Source | Pick<Source, 'tab' | 'documentKey'>,
-+  onIssue?: (reason: InvoiceIssue) => void
++  expected?: Source | Pick<Source, 'tab' | 'documentKey' | 'ticket'>,
++  onIssue?: (reason: InvoiceIssue, draft?: Draft) => void
 +) {
 +  const bound = expected && 'origin' in expected ? expected : undefined
 +  const tab = await invoiceTab(bound)
@@ -2333,6 +2704,10 @@ index 0000000..c250c5e
 +  const first = await read()
 +  if (!first && bound && !tab.active) throw Error('tab-unavailable')
 +  if (!first || (expected && expected.documentKey !== first.documentKey)) return
++  if (!bound && expected?.ticket && expected.ticket !== first.ticket) {
++    onIssue?.('changed')
++    return
++  }
 +  // A panel without capture permission can already accept text alone.
 +  // Never downgrade a scanned QR or silently skip a newly required capture.
 +  const textOnly = bound?.textOnly && !bound.qr && !tab.active
@@ -2340,8 +2715,19 @@ index 0000000..c250c5e
 +  if (capture && !tab.active) throw Error('tab-unavailable')
 +  const codesFound = capture ? await codes(tab.id, tab.windowId) : []
 +  const qr = codesFound ?? []
-+  const match = detectInvoice(first, qr, coins, onIssue)
-+  if (!match) return
++  const draft = first.draft
++  if (
++    draft &&
++    (bound ||
++      (expected && !first.ticket) ||
++      qr.length > 1 ||
++      (qr.length && qr[0] !== draft.address))
++  ) {
++    onIssue?.('ambiguous')
++    return
++  }
++  const match = draft ? undefined : detectInvoice(first, qr, coins, onIssue)
++  if (!match && !draft) return
 +  const last = await read()
 +  const current = await invoiceTab(bound)
 +  if (
@@ -2355,15 +2741,11 @@ index 0000000..c250c5e
 +    current.windowId !== tab.windowId ||
 +    current.url !== tab.url ||
 +    last.documentKey !== first.documentKey ||
-+    first.media !== last.media
-+  )
-+    return
-+  const check = detectInvoice(last, qr, coins)
-+  if (
-+    !check ||
-+    check.asset !== match.asset ||
-+    check.address !== match.address ||
-+    check.value !== match.value
++    ((draft || (!bound && expected?.ticket)) && first.ticket !== last.ticket) ||
++    first.media !== last.media ||
++    draft?.address !== last.draft?.address ||
++    draft?.ticker !== last.draft?.ticker ||
++    draft?.value !== last.draft?.value
 +  )
 +    return
 +  const source = {
@@ -2374,6 +2756,23 @@ index 0000000..c250c5e
 +    ...(!codesFound && { textOnly: true }),
 +    ...(first.ticket && { ticket: first.ticket }),
 +  }
++  if (draft) {
++    onIssue?.('ambiguous', {
++      ...draft,
++      source,
++      assets: draftAssets(last, coins),
++    })
++    return
++  }
++  if (!match) return
++  const check = detectInvoice(last, qr, coins)
++  if (
++    !check ||
++    check.asset !== match.asset ||
++    check.address !== match.address ||
++    check.value !== match.value
++  )
++    return
 +  return { ...match, source }
 +}
 +
@@ -2404,13 +2803,14 @@ index 0000000..c250c5e
 +  )
 +}
 diff --git a/core/ui/vault/swap/magic/session.ts b/core/ui/vault/swap/magic/session.ts
-index 85439ba..f943a0e 100644
+index 2d958e6..8a04734 100644
 --- a/core/ui/vault/swap/magic/session.ts
 +++ b/core/ui/vault/swap/magic/session.ts
-@@ -1,6 +1,14 @@
+@@ -1,6 +1,15 @@
  import type { Chain } from '@vultisig/core-chain/Chain'
  import type { TxStatusResult } from '@vultisig/core-chain/tx/status/resolver'
  export type Goal = {
++  manualInvoice?: boolean
 +  source?: {
 +    tab: number
 +    documentKey: string

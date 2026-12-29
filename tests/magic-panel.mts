@@ -121,12 +121,17 @@ try {
     const { result } = await cdp.send('Runtime.callFunctionOn', {
       objectId: object.objectId,
       functionDeclaration: `function() {
-        return [this.disabled, getComputedStyle(this, '::before').animationName]
+        const icon = getComputedStyle(this, '::before')
+        return [this.disabled, icon.animationName, icon.content, getComputedStyle(this).backgroundColor]
       }`,
       returnByValue: true,
     })
     await cdp.send('Runtime.releaseObject', { objectId: object.objectId! })
-    return result.value
+    if (name === 'Check details in Magic') {
+      assert.match(result.value[2], /⚠/)
+      assert.equal(result.value[3], 'rgb(133, 73, 7)')
+    }
+    return result.value.slice(0, 2)
   }
   await tab.route('https://invoice.test/**', route =>
     route.fulfill({
@@ -480,6 +485,107 @@ try {
   await tab.waitForTimeout(500)
   await label('Pay with Magic')
   await worker.evaluate(k => chrome.storage.session.remove(k), scope)
+  // An uncertain invoice opens a review, with no implicit network choice,
+  // wallet mutation, route calculation or automatic signature.
+  const showReview = async (description: string) => {
+    await tab.locator('main').evaluate((main, html) => {
+      main.innerHTML = html
+    }, `<section><p>${description}</p><p>Address</p><code>${recipient}</code></section>`)
+    const name = 'Check details in Magic'
+    assert.deepEqual(await appearance(name), [false, 'none'])
+    await button.click()
+    await page.waitForFunction(() =>
+      chrome.extension
+        .getViews()
+        .some(
+          w =>
+            w !== window &&
+            w.document.querySelector('[data-testid="magic-draft"]')
+        )
+    )
+  }
+  await showReview('Pay 3 USDC')
+  const draftView = () =>
+    page.evaluate(() => {
+      const magic = chrome.extension
+        .getViews()
+        .find(
+          w => w !== window && w.document.querySelector('[data-testid="magic"]')
+        )!
+        .document.querySelector('[data-testid="magic"]')!
+      return {
+        draft: magic.querySelector<HTMLElement>('[data-testid="magic-draft"]')
+          ?.innerText,
+        value: magic.querySelector<HTMLInputElement>(
+          'input[placeholder="0.00"]'
+        )?.value,
+        address: magic.querySelector('textarea')?.value,
+        invoice: !!magic.querySelector('[data-testid="magic-invoice"]'),
+        automatic: !!magic.querySelector('#magic-auto-sign:checked'),
+      }
+    })
+  const missing = await draftView()
+  assert.ok(missing.draft?.includes('No matching asset is available'))
+  assert.equal(missing.address, '')
+  assert.equal(missing.value, '')
+  assert.deepEqual(await inventory(), saved)
+  await showReview('Pay 3 USDT')
+  await expect.poll(async () => (await draftView()).draft).toContain('3 USDT')
+  const draft = await draftView()
+  assert.ok(draft.draft?.includes(recipient) && draft.draft.includes('3 USDT'))
+  assert.ok(draft.draft.includes('USDT · BSC'))
+  assert.equal(draft.value, '')
+  assert.equal(draft.address, '')
+  const useDraft = () =>
+    page.evaluate(() => {
+      const choice = chrome.extension
+        .getViews()
+        .flatMap(w =>
+          Array.from(
+            w.document.querySelectorAll<HTMLButtonElement>(
+              '[data-testid="magic-draft"] button'
+            )
+          )
+        )[0]
+      choice.click()
+    })
+  await tab
+    .locator('section p')
+    .first()
+    .evaluate(el => (el.textContent = 'Pay 4 USDT'))
+  await useDraft()
+  await expect
+    .poll(draftView)
+    .toMatchObject({ address: '', value: '', invoice: false })
+  await page.waitForFunction(() =>
+    chrome.extension
+      .getViews()
+      .some(
+        w =>
+          w !== window &&
+          w.document.body.innerText.includes('The invoice changed')
+      )
+  )
+  await showReview('Pay 3 USDT')
+  await useDraft()
+  await expect.poll(draftView).toMatchObject({
+    address: recipient,
+    value: '3',
+    invoice: false,
+    automatic: false,
+  })
+  await showReview('Payment amount: ≈ 5 USDT on BSC')
+  await useDraft()
+  await expect.poll(draftView).toMatchObject({
+    address: recipient,
+    value: '',
+    invoice: false,
+    automatic: false,
+  })
+  assert.deepEqual(await inventory(), saved)
+  console.log(
+    'Uncertain drafts require selection, leave unclear amounts empty and preserve wallet assets'
+  )
   assert.deepEqual(errors, [])
   console.log('Status labels, reset and isolation from stale confirmations OK')
 } catch (error) {

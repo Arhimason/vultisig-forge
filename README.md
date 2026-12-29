@@ -26,7 +26,11 @@ If `extension` is missing, the utility installs Forge there. For a first install
 
 On supported HTTPS payment pages, click the purple **Pay with Magic** button to open the Chrome side panel alongside the invoice. Magic looks for invoices as soon as the page opens, even before you open the wallet. You can turn the button off under **Settings → Quick settings → Magic on payment pages**.
 
-The button follows the route through checks, signing, swaps and network confirmation. **Check Magic** means the wallet needs your attention. Enter a password only in the extension. **Transfer confirmed** means the network confirmed the final transfer. Clearing the route leaves that button disabled on the same invoice. **Paid · NOWPayments** reflects the checkout’s own success step. After a reload, verify the order and transaction history before paying again.
+An amber **⚠ Check details in Magic** button opens a draft when the network or amount is unclear. Keep the payment tab active, compare the address and token with the invoice, then choose a network from the assets already in Wallet. Magic reads the page again before filling the form. If the amount is unclear, enter it yourself.
+
+Once you import a draft, Magic stops tracking the page. Check the details again before choosing **Compare routes** and sign each step manually. Drafts never add assets to Wallet or enable Auto Fast Sign.
+
+The purple button follows the route through checks, signing, swaps and network confirmation. **Check Magic** means the wallet needs your attention. Enter a password only in the extension. **Transfer confirmed** means the network confirmed the final transfer. Clearing the route leaves that button disabled on the same invoice. **Paid · NOWPayments** reflects the checkout’s own success step. After a reload, verify the order and transaction history before paying again.
 
 **Automatically enable networks and assets for Magic** is on by default in **Settings → Quick settings**. After you click **Pay with Magic** and Forge verifies the invoice details, it adds any missing destination network and payment asset to Wallet. For a BSC USDT invoice, that can include both BNB and USDT. They stay in Wallet even if you cancel or no route is available. Adding them does not sign a transaction.
 
@@ -34,13 +38,13 @@ Turn this setting off to use only networks and assets already enabled. It applie
 
 If the button only appears after clicking the extension icon, check **Site access** in Chrome. Choose **On specific sites** and add the payment site. With **On click**, Chrome requires a click in each new tab. Forge uses the `scripting` permission to restore the button on already open pages when you grant access, install an update or restart Chrome.
 
-You can also open **Magic** next to **Swap** in the wallet. This works for QR-only invoices too. When Magic detects a single invoice, it fills in the details and starts comparing routes. Check the network, token, recipient and amount against the invoice.
+You can also open **Magic** next to **Swap** in the wallet, including for QR-only invoices and when the page button is off. Magic fills in a verified invoice and starts comparing routes. It can also show a draft for review. Check the network, token, recipient and amount against the invoice.
 
 If the form stays empty, keep the exact crypto amount and the full address in view on the payment tab and choose **Read invoice from tab**. This is useful after selecting a currency or waiting for the page to finish loading. Magic explains what it could not verify. Typing in the form takes priority over an unfinished read. If you opened Magic from a page button and the order changed, check the new order and click its button again.
 
 On the supported NOWPayments checkout, Magic uses the exact crypto amount alongside the estimated fiat price. It treats the numeric **Payment ID** in the order toolbar as an order number only while the checkout is waiting for a deposit. A separate instruction to include a memo, tag or reference still blocks autofill. Check the merchant's instructions before paying. The page button works in the top-level HTTPS document and does not run on a saved HTML file.
 
-**You can switch tabs after Magic fills in the invoice.** Keep the side panel and the original payment tab open. Leave the payment details in view on that page. Before each step and again before signing, Magic checks the original document, even if another tab is active.
+**You can switch tabs after Magic automatically fills in a verified invoice.** Keep the side panel and the original payment tab open. Leave the payment details in view on that page. Before each step and again before signing, Magic checks the original document, even if another tab is active.
 
 If the page is still loading or Chrome temporarily fails to take a screenshot, Magic retries the invoice check once. If payment pauses, use **Show payment tab** when offered. If you're already there, make sure the invoice is visible and choose **Recalculate** in Magic.
 

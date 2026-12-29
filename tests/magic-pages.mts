@@ -278,6 +278,255 @@ try {
     'Checkout metadata, order changes, payment status, QR disagreement and layout OK'
   )
 
+  // A copy action is a sibling, not part of the recipient or amount.
+  // The digits and the status in an unrelated receipt can look like a price.
+  const topUp = `<section>
+    <h2>Send ${value} SOL</h2><span>19:10 left</span>
+    <dl>
+      <dt>Amount to send</dt><dd><span>${value} SOL</span><button>Copy</button></dd>
+      <dt>Deposit address</dt><dd><span>${recipient}</span><button>Copy</button></dd>
+      <dt>Network</dt><dd>Solana</dd>
+      <dt>Invoice</dt><dd>10.00 USD + Noctapay fee</dd>
+      <dt>Coins you get</dt><dd>250 coins</dd>
+    </dl>
+    <p>Send exactly the amount above to the address above, on the Solana network.</p>
+    <p>Waiting for payment…</p>
+    <label>Transaction reference, if confirmation is delayed</label>
+  </section>
+  <section id="history"><div><span>1,250  coins</span><span style="display:block;margin-top:10px">Expired</span></div></section>`
+  await show(topUp)
+  const deposit = await expectBill()
+  assert.ok(deposit.ticket && !deposit.draft)
+  assert.deepEqual(detectInvoice(deposit, [recipient], [sol]), {
+    address: recipient,
+    asset: key(sol),
+    value,
+  })
+  assert.equal(detectInvoice(deposit, [sol.address], [sol]), undefined)
+  await tab.locator('#history').evaluate(el => el.remove())
+  assert.equal((await expectBill()).ticket, deposit.ticket)
+  await tab.locator('h2').evaluate(el => el.remove())
+  await expectBill()
+  console.log(
+    'Top-up amount, copy buttons, fee description and receipt history OK'
+  )
+
+  for (const [description, amount] of [
+    ['Pay approximately 0.15 SOL', ''],
+    ['Send ~0.15 SOL', ''],
+    ['Оплатите около 0,15 SOL', ''],
+    ['Send SOL to this address', ''],
+    ['К оплате SOL', ''],
+    ['Wallet address · SOL', ''],
+    ['Адрес для перевода SOL', ''],
+    ['Send SOL · Time left 19:42', ''],
+    ['Total due: 0.15 SOL', '0.15'],
+    ['Итого 0,15 SOL', '0.15'],
+    ['0.15 SOL · Copy', '0.15'],
+    ['Wallet address · ≈ 0.15 SOL', ''],
+    ['Send 0.15 SOL + service fee', ''],
+    ['Top up with SOL', ''],
+    ['Deposit address · SOL', ''],
+    ['0.15 SOL', '0.15'],
+    ['Payment amount: approximately 0.15 SOL', ''],
+    ['Invoice · 0.15 SOL · or 0.2 SOL', ''],
+    ['Сумма к оплате ≈ 0,15 SOL', ''],
+    ['Payment amount: ≈ 0.15 SOL', ''],
+    ['Amount to send: 0.15 SOL · Network fee: 0.01 SOL', ''],
+    ['Amount: 0.15 SOL · Balance: 1 SOL', ''],
+    ['Wallet address · 0.15 SOL', '0.15'],
+  ]) {
+    await show(
+      '<section><p>' +
+        description +
+        '</p><code>' +
+        recipient +
+        '</code></section>'
+    )
+    await checkoutButton('Check details in Magic', false)
+    const current = await read()
+    assert.ok(current.ticket)
+    assert.equal(current.draft?.address, recipient, description)
+    assert.equal(current.draft?.ticker, 'SOL', description)
+    assert.equal(current.draft?.value, amount, description)
+    assert.equal(detectInvoice(current, [], [sol]), undefined)
+  }
+  await show('<section>Pay 3 USDC<code>' + recipient + '</code></section>')
+  await checkoutButton('Check details in Magic', false)
+  assert.equal((await read()).draft.ticker, 'USDC')
+  const receiverForDraft = '0x74aab10000000000000000000000000000000001'
+  for (const [description, ticker, amount] of [
+    ['Transfer USDT via BEP-20', 'USDT', ''],
+    ['Pay USDC (ERC20)', 'USDC', ''],
+    ['Отправьте USDT по сети BEP-20', 'USDT', ''],
+    ['Send USDC on Ethereum · Time left 19:42', 'USDC', ''],
+    ['Wallet address · USDC', 'USDC', ''],
+    ['Pay 0.25 LINK on Ethereum', 'LINK', '0.25'],
+    ['Send 3 USDS on Base', 'USDS', '3'],
+  ]) {
+    await show(
+      '<section><p>' +
+        description +
+        '</p><code>' +
+        receiverForDraft +
+        '</code></section>'
+    )
+    await checkoutButton('Check details in Magic', false)
+    const offer = await read()
+    assert.deepEqual(
+      offer.draft,
+      { address: receiverForDraft, ticker, value: amount },
+      description
+    )
+    assert.ok(offer.ticket)
+    assert.equal(detectInvoice(offer, [], [sol]), undefined)
+  }
+  await show(
+    '<section><p>Pay 3 USDC · Chain: ETH</p><code>' +
+      receiverForDraft +
+      '</code></section>'
+  )
+  await checkoutButton('Pay with Magic', false)
+  assert.equal((await read()).draft, undefined)
+  await show('<p>Pay 3 USDC</p><code>' + receiverForDraft + '</code>')
+  await checkoutButton('Check details in Magic', false)
+  const draft = await read()
+  assert.equal(draft.draft?.value, '3')
+  await tab
+    .locator('p')
+    .evaluate(el => (el.textContent = 'Pay 3 USDC on Ethereum'))
+  await checkoutButton('Pay with Magic', false)
+  assert.notEqual((await read()).ticket, draft.ticket)
+  await tab
+    .locator('p')
+    .evaluate(el => (el.textContent = 'Pay 3 USDC · Network: ETH'))
+  await checkoutButton('Pay with Magic', false)
+  assert.equal((await read()).draft, undefined)
+  await tab
+    .locator('p')
+    .evaluate(el => (el.textContent = 'Pay 3 USDC on Ethereum or Polygon'))
+  await checkoutButton('Check details in Magic', false)
+  assert.equal((await read()).draft.value, '3')
+  await tab
+    .locator('p')
+    .evaluate(el => (el.textContent = 'Pay 3 USDC · BSC or ERC-20'))
+  await checkoutButton('Check details in Magic', false)
+  assert.equal((await read()).draft.value, '3')
+  await show(
+    '<section>Pay 0.16427358 SOL<button><span>' +
+      recipient +
+      '</span><span>Copy</span></button></section>'
+  )
+  await expectBill()
+  // Inserting Magic between the address and Copy used to change the
+  // destination on the next scan. A copy confirmation is the same bill.
+  for (const field of [`<span>${recipient}</span>`, recipient]) {
+    await show(
+      `<section>Pay ${value} SOL<div>${field}<button><i>Copy</i></button></div></section>`
+    )
+    const original = await expectBill()
+    assert.ok(original.ticket)
+    assert.equal(await tab.locator('div [data-vultisig-magic]').count(), 0)
+    await tab.locator('button i').evaluate(el => (el.textContent = 'Copied'))
+    assert.equal((await expectBill()).ticket, original.ticket)
+    assert.equal((await expectBill()).ticket, original.ticket)
+  }
+  await show(
+    '<p>Amount to send: ' +
+      value +
+      ' SOL</p><section>Deposit address<code>' +
+      recipient +
+      '</code></section>'
+  )
+  await expectBill()
+  for (const note of [
+    'Network fee: 0.0002 ETH',
+    'Balance: 12 ETH',
+    'Комиссия 0.0002 ETH',
+    'Комиссия сети: 0.0002 ETH',
+    'Gas: 0.0002 ETH',
+  ]) {
+    await show(
+      '<section>Pay 3 USDC on Ethereum<p>' +
+        note +
+        '</p><code>' +
+        receiverForDraft +
+        '</code></section>'
+    )
+    await checkoutButton('Check details in Magic', false)
+    const fee = await read()
+    assert.equal(fee.draft.ticker, 'USDC')
+    assert.equal(fee.draft.value, '')
+    assert.equal(detectInvoice(fee, [], [sol]), undefined)
+  }
+  for (const note of [
+    'Pay 3 USDC on Ethereum. Do not use Ethereum',
+    'Pay 3 USDC on Ethereum. Never send via ETH Network: Ethereum',
+    'Pay 3 USDC on Ethereum. Do not send USDC.',
+    'Pay 3 USD',
+    'Send 3 EUR',
+  ]) {
+    await show(
+      '<section>' + note + '<code>' + receiverForDraft + '</code></section>'
+    )
+    assert.equal((await read()).ticket, undefined)
+    assert.equal(await button.count(), 0)
+  }
+  for (const note of [
+    'Do not send less than 0.15 SOL',
+    'Не отправляйте меньше 0.15 SOL',
+    'Send 0.15 SOL. Never use Solana.',
+    'Send 0.15 SOL. Do not send SOL.',
+  ]) {
+    await show(
+      '<section><p>' + note + '</p><code>' + recipient + '</code></section>'
+    )
+    const snapshot = await read()
+    assert.equal(snapshot.ticket, undefined, note)
+    assert.equal(detectInvoice(snapshot, [], [sol]), undefined, note)
+    assert.equal(await button.count(), 0, note)
+  }
+  for (const asset of ['USDC.e', 'USDC-USD', 'USDC/USD']) {
+    await show(
+      '<section>Deposit 1 ' +
+        asset +
+        ' on Ethereum<code>' +
+        receiverForDraft +
+        '</code></section>'
+    )
+    const current = await read()
+    assert.equal(current.ticket, undefined, asset)
+    assert.equal(await button.count(), 0, asset)
+  }
+  for (const stop of ['Expired', 'Memo required', 'Paid', 'Testnet']) {
+    await show(
+      '<section>Deposit address SOL ' + recipient + ' ' + stop + '</section>'
+    )
+    assert.equal((await read()).ticket, undefined)
+    assert.equal(await button.count(), 0)
+  }
+  console.log(
+    'Uncertain invoices use a distinct review button and never become ready silently'
+  )
+
+  // Turning off the page button leaves the explicit wallet reader available.
+  await show(
+    '<section>Pay 3 USDC<code>' + receiverForDraft + '</code></section>'
+  )
+  await checkoutButton('Check details in Magic', false)
+  await worker.evaluate(() => chrome.storage.local.set({ magicOnPages: false }))
+  await expect(button).toHaveCount(0)
+  const manual = await read()
+  assert.equal(manual.ticket, undefined)
+  assert.deepEqual(manual.draft, {
+    address: receiverForDraft,
+    ticker: 'USDC',
+    value: '3',
+  })
+  assert.equal(await button.count(), 0)
+  await worker.evaluate(() => chrome.storage.local.set({ magicOnPages: true }))
+  await checkoutButton('Check details in Magic', false)
+
   // The page and the wallet must both reject incomplete or misleading prices.
   await show('<p id="bill"></p><p>Address</p><code>' + recipient + '</code>')
   const bill = tab.locator('#bill')
@@ -385,6 +634,44 @@ try {
   console.log(
     'Read-only fields, split addresses, hidden fragments and payment links OK'
   )
+
+  // A wrapped inline address can have empty space at the centre of its box.
+  const wrapped = `<style>
+    code { font:16px/20px monospace; overflow-wrap:anywhere }
+    section { width:360px }
+  </style>
+  <section><p>Send ${value} SOL</p><code>${recipient}</code></section>`
+  await show(wrapped)
+  const lines = await tab
+    .locator('code')
+    .evaluate(el => el.getClientRects().length)
+  assert.equal(lines, 2)
+  await expectBill()
+  await tab.locator('code').evaluate(el => {
+    const line = el.getClientRects()[1]
+    const cover = document.createElement('div')
+    Object.assign(cover.style, {
+      position: 'fixed',
+      top: line.top + 'px',
+      left: line.left + 'px',
+      width: line.width + 'px',
+      height: line.height + 'px',
+      background: 'white',
+    })
+    document.body.append(cover)
+  })
+  await expect(button).toHaveCount(0)
+  assert.equal(await read(), null)
+  await show(wrapped.replace('<code>', '<p>' + sol.address + '</p><code>'))
+  const both = await read()
+  assert.equal(
+    both.rows.filter(r => [recipient, sol.address].includes(r.text)).length,
+    2
+  )
+  assert.equal(both.ticket, undefined)
+  assert.equal(detectInvoice(both, [], [sol]), undefined)
+  assert.equal(await button.count(), 0)
+  console.log('Wrapped addresses, covered lines and multiple destinations OK')
 
   for (const markup of [
     '0.<span>16427358</span> SOL',
