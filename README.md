@@ -139,6 +139,7 @@ The report shows the extension version and up to 60 recent events across vaults 
 ## Other changes
 
 - **Swaps** request a zero wallet fee. Network fees, provider fees and spreads still apply. Forge also adjusts LI.FI and SwapKit quotes from Solana.
+- **UTXO swaps** reserve the estimated network fee and spendable change when you click the source balance. In Market, enter a smaller amount if the fee rises. Forge stops before signing if the planned deposit differs from the quote.
 - **Send and Swap** skip the two amount and address confirmation checkboxes. Manual signing and limit order review remain available.
 - **Advanced settings** expose slippage, external recipients, EVM gas limits and custom RPCs.
 - **Wallet** hides promotions and simplifies the settings menu. With separate balance totals, Earn data loads when you open Earn. The combined Wallet + DeFi view loads both immediately.

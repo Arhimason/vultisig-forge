@@ -1,0 +1,232 @@
+diff --git a/core/ui/vault/swap/components/CoinBalance.tsx b/core/ui/vault/swap/components/CoinBalance.tsx
+index 4f8465d..78f4f6e 100644
+--- a/core/ui/vault/swap/components/CoinBalance.tsx
++++ b/core/ui/vault/swap/components/CoinBalance.tsx
+@@ -6,7 +6,9 @@ import { Spinner } from '@lib/ui/loaders/Spinner'
+ import { ValueProp } from '@lib/ui/props'
+ import { MatchQuery } from '@lib/ui/query/components/MatchQuery'
+ import { Text, text } from '@lib/ui/text'
++import { useQuery } from '@tanstack/react-query'
+ import { fromChainAmount } from '@vultisig/core-chain/amount/fromChainAmount'
++import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
+ import { extractAccountCoinKey } from '@vultisig/core-chain/coin/AccountCoin'
+ import { CoinKey } from '@vultisig/core-chain/coin/Coin'
+ import { formatAmount } from '@vultisig/lib-utils/formatAmount'
+@@ -15,6 +17,8 @@ import { useTranslation } from 'react-i18next'
+ import styled from 'styled-components'
+ 
+ import { useFromAmount } from '../state/fromAmount'
++import { getUtxoSwapAmount } from '../utxoSwap'
++
+ const Container = styled.div`
+   ${text({
+     color: 'shy',
+@@ -28,8 +32,7 @@ const Container = styled.div`
+ 
+ /**
+  * Balance of a swap card's coin. On the From card, tapping it fills the From
+- * amount with the full balance; on the To card it is display-only, since the
+- * To coin's balance means nothing as a From amount.
++ * amount after any UTXO fee and change reserve. The To balance is display-only.
+  */
+ export const CoinBalance = ({ value }: ValueProp<CoinKey>) => {
+   const { t } = useTranslation()
+@@ -37,6 +40,19 @@ export const CoinBalance = ({ value }: ValueProp<CoinKey>) => {
+   const query = useBalanceQuery(extractAccountCoinKey(coin))
+   const [, setFromValue] = useFromAmount()
+   const side = useTransferDirection()
++  const { chain, address } = coin
++  const balanceAmount = query.data
++  const reserve = side === 'from' && isChainOfKind(chain, 'utxo')
++  const spendable = useQuery({
++    queryKey: ['utxoSwapAmount', chain, address, balanceAmount?.toString()],
++    enabled: reserve && !!balanceAmount,
++    queryFn: () =>
++      reserve && balanceAmount
++        ? getUtxoSwapAmount({ chain, address, balance: balanceAmount })
++        : 0n,
++    retry: false,
++    staleTime: 15000,
++  })
+ 
+   return (
+     <Container>
+@@ -52,11 +68,24 @@ export const CoinBalance = ({ value }: ValueProp<CoinKey>) => {
+           )
+ 
+           return match(side, {
+-            from: () => (
+-              <UnstyledButton onClick={() => setFromValue(amount)}>
+-                {balance}
+-              </UnstyledButton>
+-            ),
++            from: () => {
++              if (reserve && spendable.isError)
++                return (
++                  <UnstyledButton onClick={() => void spendable.refetch()}>
++                    {balance} {t('retry')}
++                  </UnstyledButton>
++                )
++              const valueToFill = reserve ? spendable.data : amount
++              return (
++                <UnstyledButton
++                  disabled={reserve && (!valueToFill || spendable.isFetching)}
++                  onClick={() => setFromValue(valueToFill ?? null)}
++                >
++                  {balance}
++                  {reserve && spendable.isFetching && <Spinner />}
++                </UnstyledButton>
++              )
++            },
+             to: () => balance,
+           })
+         }}
+diff --git a/core/ui/vault/swap/keysignPayload/query.ts b/core/ui/vault/swap/keysignPayload/query.ts
+index b5a6019..57dad51 100644
+--- a/core/ui/vault/swap/keysignPayload/query.ts
++++ b/core/ui/vault/swap/keysignPayload/query.ts
+@@ -7,10 +7,7 @@ import { useCurrentVaultCoin } from '@core/ui/vault/state/currentVaultCoins'
+ import { noRefetchQueryOptions } from '@lib/ui/query/utils/options'
+ import { useQuery } from '@tanstack/react-query'
+ import { SwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
+-import {
+-  buildSwapKeysignPayload,
+-  BuildSwapKeysignPayloadInput,
+-} from '@vultisig/core-mpc/keysign/swap/build'
++import { BuildSwapKeysignPayloadInput } from '@vultisig/core-mpc/keysign/swap/build'
+ import { toKeysignLibType } from '@vultisig/core-mpc/types/utils/libType'
+ import { getVaultId } from '@vultisig/core-mpc/vault/Vault'
+ import { shouldBePresent } from '@vultisig/lib-utils/assert/shouldBePresent'
+@@ -21,6 +18,7 @@ import { useAdvancedSwapSettings } from '../state/advancedSettings'
+ import { useFromAmount } from '../state/fromAmount'
+ import { useSwapFromCoin } from '../state/fromCoin'
+ import { useSwapToCoin } from '../state/toCoin'
++import { buildCheckedSwapPayload } from '../utxoSwap'
+ 
+ type GetSwapKeysignAmountInput = {
+   fromAmount: bigint
+@@ -83,7 +81,7 @@ export const useSwapKeysignPayloadQuery = (swapQuote: SwapQuote) => {
+         gasLimitOverride: gasLimitOverride?.toString(),
+       },
+     ],
+-    queryFn: () => buildSwapKeysignPayload(input),
++    queryFn: () => buildCheckedSwapPayload(input),
+     ...noRefetchQueryOptions,
+   })
+ }
+diff --git a/core/ui/vault/swap/mutations/useRefreshSwapQuoteMutation.ts b/core/ui/vault/swap/mutations/useRefreshSwapQuoteMutation.ts
+index f928bf9..0381247 100644
+--- a/core/ui/vault/swap/mutations/useRefreshSwapQuoteMutation.ts
++++ b/core/ui/vault/swap/mutations/useRefreshSwapQuoteMutation.ts
+@@ -18,6 +18,7 @@ export const useRefreshSwapQuoteMutation = () => {
+   const { mutate, isPending, error } = useMutation({
+     mutationFn: () => {
+       const queryKeys: QueryKey[] = [
++        ['utxoSwapAmount', fromCoinKey.chain, address],
+         getBalanceQueryKey({
+           ...fromCoinKey,
+           address,
+diff --git a/core/ui/vault/swap/queries/useSwapValidationQuery.ts b/core/ui/vault/swap/queries/useSwapValidationQuery.ts
+index 307e24a..a302185 100644
+--- a/core/ui/vault/swap/queries/useSwapValidationQuery.ts
++++ b/core/ui/vault/swap/queries/useSwapValidationQuery.ts
+@@ -1,6 +1,7 @@
+ import { getChainDisplayName } from '@core/ui/chain/metadata/getChainDisplayName'
+ import { useCombineQueries } from '@lib/ui/query/hooks/useCombineQueries'
+ import { WalletCore } from '@trustwallet/wallet-core'
++import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
+ import { extractAccountCoinKey } from '@vultisig/core-chain/coin/AccountCoin'
+ import { areEqualCoins } from '@vultisig/core-chain/coin/Coin'
+ import { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
+@@ -160,6 +161,9 @@ export const useSwapValidationQuery = () => {
+       swapQuote: firmSwapQuoteQuery,
+     },
+     joinData: ({ balance, swapQuote }) => {
++      if (amount && amount === balance && isChainOfKind(coin.chain, 'utxo')) {
++        return t('send_insufficient_balance_for_fee')
++      }
+       return (
+         getSwapBalanceValidationError({ amount, balance }) ??
+         getSwapQuoteExpiryValidationError({ quote: swapQuote, now })
+diff --git a/core/ui/vault/swap/utxoSwap.ts b/core/ui/vault/swap/utxoSwap.ts
+new file mode 100644
+index 0000000..e02bdcc
+--- /dev/null
++++ b/core/ui/vault/swap/utxoSwap.ts
+@@ -0,0 +1,76 @@
++import { toChainAmount } from '@vultisig/core-chain/amount/toChainAmount'
++import { UtxoChain } from '@vultisig/core-chain/Chain'
++import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
++import { getUtxoByteFee } from '@vultisig/core-chain/chains/utxo/fee/byteFee'
++import { getZcashConventionalFee } from '@vultisig/core-chain/chains/utxo/fee/zip317'
++import { minUtxo } from '@vultisig/core-chain/chains/utxo/minUtxo'
++import { getUtxos } from '@vultisig/core-chain/chains/utxo/tx/getUtxos'
++import { utxoChainScriptType } from '@vultisig/core-chain/chains/utxo/tx/UtxoScriptType'
++import { getUtxoSigningInputs } from '@vultisig/core-mpc/keysign/signingInputs/resolvers/utxo'
++import {
++  buildSwapKeysignPayload,
++  BuildSwapKeysignPayloadInput,
++} from '@vultisig/core-mpc/keysign/swap/build'
++import { t } from 'i18next'
++
++// Estimate before the deposit address and memo exist. Leave spendable change:
++// an exact spend minus a one-output fee can still fail a two-output plan.
++export const getUtxoSwapAmount = async ({
++  chain,
++  address,
++  balance,
++}: {
++  chain: UtxoChain
++  address: string
++  balance: bigint
++}) => {
++  const [inputs, rate] = await Promise.all([
++    getUtxos({ chain, address }),
++    getUtxoByteFee(chain),
++  ])
++  if (rate <= 0n) throw new Error(t('failed_to_load'))
++  const available = inputs.reduce((sum, input) => sum + input.amount, 0n)
++  const inputSize = utxoChainScriptType[chain] === 'wpkh' ? 69n : 149n
++  // Overhead, two outputs and an 80-byte OP_RETURN including framing.
++  const size = 16n + 2n * 43n + 92n + BigInt(inputs.length) * inputSize
++  // The SDK can round ZIP-317 up to a whole number of zats per byte.
++  const fee =
++    chain === UtxoChain.Zcash
++      ? getZcashConventionalFee({
++          inputCount: inputs.length,
++          outputSizes: [34n, 34n, 92n],
++        }) + size
++      : rate * size
++  const amount =
++    (available < balance ? available : balance) - fee - minUtxo[chain] - 1n
++  return amount > minUtxo[chain] ? amount : 0n
++}
++
++export const buildCheckedSwapPayload = async (
++  input: BuildSwapKeysignPayloadInput
++) => {
++  const { fromCoin, swapQuote, walletCore, fromPublicKey } = input
++  if (!isChainOfKind(fromCoin.chain, 'utxo'))
++    return buildSwapKeysignPayload(input)
++
++  const requested = toChainAmount(input.amount, fromCoin.decimals)
++  if (requested <= 0n || swapQuote.requestedAmount !== requested)
++    throw new Error(t('swap_quote_expired'))
++  const keysignPayload = await buildSwapKeysignPayload(input)
++  if (keysignPayload.toAmount !== requested.toString())
++    throw new Error(t('swap_quote_expired'))
++
++  // The SDK verifies the outputs of a prebuilt Bitcoin PSBT against toAmount.
++  // For local plans WalletCore can silently deduct fees even with MAX off.
++  if (keysignPayload.signData.case !== 'signBitcoin') {
++    const [signing] = await getUtxoSigningInputs({
++      keysignPayload,
++      publicKey: fromPublicKey,
++      walletCore,
++    })
++    const plan = signing?.plan
++    if (plan?.error !== 0 || plan.amount?.toString() !== requested.toString())
++      throw new Error(t('send_insufficient_balance_for_fee'))
++  }
++  return keysignPayload
++}

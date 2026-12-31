@@ -148,6 +148,7 @@ def build(pin, trial, live):
             # A relink must preserve the staged SDK patches byte for byte.
             git(src, "diff", "--exit-code")
         run_test(src, "fees.test.mjs", options=["--test"])
+        run_test(src, "utxo-swap.test.mts", options=["--import", "tsx", "--test"])
         run_test(src, "blockaid.test.mjs", options=["--test"])
         run_test(src, "diagnostics.test.mts", options=["--import", "tsx", "--test"])
         run_test(src, "solana-quotes.test.mjs", options=["--test"])
@@ -178,6 +179,7 @@ def build(pin, trial, live):
         output = Path(work) / "release"
         output.mkdir()
         pack(src, output, pin, patches)
+        run_test(src, "utxo-swap-browser.mts", options=["--import", "tsx"], args=[output / "extension"])
         run_test(src, "magic-start.mts", options=["--import", "tsx"], args=[output / "extension"])
         run_test(src, "smoke.mts", options=["--import", "tsx"], args=[output / "extension"])
         run_test(src, "magic-gas.mts", options=["--import", "tsx"], args=[output / "extension"])
