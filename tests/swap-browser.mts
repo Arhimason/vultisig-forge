@@ -16,8 +16,9 @@ import { chromium } from 'playwright'
 import { createSeededVault } from './clients/extension/tests/e2e/helpers/seeded-vault.ts'
 process.env.TMPDIR = '/tmp'
 const dir = process.argv[2]
-const bsc = process.argv[3] === 'BSC'
-expect(['Litecoin', 'BSC']).toContain(process.argv[3])
+const scenario = process.argv[3]
+expect(['Litecoin', 'BSC', 'Limit']).toContain(scenario)
+const bsc = scenario !== 'Litecoin'
 const context = await chromium.launchPersistentContext('', {
   channel: 'chromium',
   headless: true,
@@ -119,6 +120,18 @@ try {
     const req = r.request()
     const path = new URL(req.url()).pathname
     const ok = json => r.fulfill({ json })
+    if (scenario === 'Limit') {
+      if (path.endsWith('/EnableAdvSwapQueue')) return r.fulfill({ body: '1' })
+      if (path.endsWith('/inbound_addresses'))
+        return ok([
+          { chain: 'BSC', address: target },
+          { chain: 'SOL', address: coins[1].address },
+        ])
+      if (path.endsWith('/quote/swap'))
+        return ok({
+          expected_amount_out: new URL(req.url()).searchParams.get('amount'),
+        })
+    }
     if (path.includes('/simple/price'))
       return ok({
         binancecoin: { usd: 40 },
@@ -193,7 +206,41 @@ try {
     .getByTestId('swap-from-section')
     .getByText(bsc ? '1 BNB' : '0.33269745 LTC', { exact: true })
   const next = page.getByTestId('swap-continue')
-  if (bsc) {
+  if (scenario === 'Limit') {
+    blocked.resolve()
+    await page.getByText('Limit', { exact: true }).first().click()
+    await page.getByTestId('limit-execute-expand').waitFor()
+    await balance.click()
+    await expect(field).toHaveValue('0.99988')
+    // The order costs 0.0001 BNB. Explain the deficit before asking for consent.
+    await field.fill('0.999900000000000001')
+    await page.getByTestId('limit-execute-expand').click()
+    await page.getByTestId('limit-unit-asset').click()
+    await page.getByTestId('limit-price-input').fill('1.2')
+    await page.getByTestId('limit-place-order').click()
+    await page.getByText('Swap overview', { exact: true }).first().waitFor()
+    await expect(
+      page.getByText(/0\.000000000000000001 BNB/).first()
+    ).toBeVisible({ timeout: 15000 })
+    await expect(page.getByText('Failed to load', { exact: true })).toHaveCount(
+      0
+    )
+    const confirm = page.getByRole('checkbox', {
+      name: 'The order details are correct',
+    })
+    await expect(confirm).not.toBeChecked()
+    await page
+      .getByText('The order details are correct', { exact: true })
+      .click()
+    await expect(confirm).toBeChecked()
+    await expect(
+      page.getByRole('button', { name: 'Sign Transaction', exact: true })
+    ).toBeDisabled()
+    console.log(
+      'Limit shows the shortfall before consent and blocks signing',
+      version
+    )
+  } else if (bsc) {
     await balance.click()
     await expect.poll(() => checking, { timeout: 15000 }).toBe(true)
     await expect(field).toHaveValue('0.99988')

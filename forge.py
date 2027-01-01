@@ -182,8 +182,8 @@ def build(pin, trial, live):
         output = Path(work) / "release"
         output.mkdir()
         pack(src, output, pin, patches)
-        for chain in ("Litecoin", "BSC"):
-            run_test(src, "swap-browser.mts", options=["--import", "tsx"], args=[output / "extension", chain])
+        for scenario in ("Litecoin", "BSC", "Limit"):
+            run_test(src, "swap-browser.mts", options=["--import", "tsx"], args=[output / "extension", scenario])
         run_test(src, "magic-start.mts", options=["--import", "tsx"], args=[output / "extension"])
         run_test(src, "smoke.mts", options=["--import", "tsx"], args=[output / "extension"])
         run_test(src, "magic-gas.mts", options=["--import", "tsx"], args=[output / "extension"])

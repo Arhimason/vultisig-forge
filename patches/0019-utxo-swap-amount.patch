@@ -165,6 +165,64 @@ index b5a6019..52aac83 100644
      ...noRefetchQueryOptions,
    })
  }
+diff --git a/core/ui/vault/swap/limit/LimitOrderReview.tsx b/core/ui/vault/swap/limit/LimitOrderReview.tsx
+index 0f7a6ff..e2f75eb 100644
+--- a/core/ui/vault/swap/limit/LimitOrderReview.tsx
++++ b/core/ui/vault/swap/limit/LimitOrderReview.tsx
+@@ -1,5 +1,6 @@
+ import { CoinIcon } from '@core/ui/chain/coin/icon/CoinIcon'
+ import { PageHeaderBackButton } from '@core/ui/flow/PageHeaderBackButton'
++import { ReviewWarningBanner } from '@core/ui/mpc/keysign/review/ReviewWarningBanner'
+ import { VerifyKeysignStart } from '@core/ui/mpc/keysign/start/VerifyKeysignStart'
+ import { KeysignFeeAmount } from '@core/ui/mpc/keysign/tx/FeeAmount'
+ import { borderRadius } from '@lib/ui/css/borderRadius'
+@@ -15,6 +16,7 @@ import { FC } from 'react'
+ import { useTranslation } from 'react-i18next'
+ import styled from 'styled-components'
+ 
++import { SwapShortfall } from '../swapFunding'
+ import { useLimitSwapKeysignPayloadQuery } from './queries/useLimitSwapKeysignPayloadQuery'
+ import { useLimitExpiryLabels } from './useLimitExpiryLabels'
+ 
+@@ -112,19 +114,25 @@ export const LimitOrderReview: FC<LimitOrderReviewProps> = ({
+             label={t('swap_limit_expiry_label')}
+             value={expiryLabel[expiryHours]}
+           />
+-          <Row
+-            label={t('network_fee')}
+-            value={
+-              <MatchQuery
+-                value={keysignPayloadQuery}
+-                pending={() => t('loading')}
+-                error={() => t('failed_to_load')}
+-                success={keysignPayload => (
+-                  <KeysignFeeAmount keysignPayload={keysignPayload} />
+-                )}
+-              />
+-            }
+-          />
++          {keysignPayloadQuery.error instanceof SwapShortfall ? (
++            <ReviewWarningBanner>
++              {keysignPayloadQuery.error.message}
++            </ReviewWarningBanner>
++          ) : (
++            <Row
++              label={t('network_fee')}
++              value={
++                <MatchQuery
++                  value={keysignPayloadQuery}
++                  pending={() => t('loading')}
++                  error={() => t('failed_to_load')}
++                  success={keysignPayload => (
++                    <KeysignFeeAmount keysignPayload={keysignPayload} />
++                  )}
++                />
++              }
++            />
++          )}
+         </Card>
+       </VerifyKeysignStart>
+     </>
 diff --git a/core/ui/vault/swap/limit/queries/useLimitSwapKeysignPayloadQuery.ts b/core/ui/vault/swap/limit/queries/useLimitSwapKeysignPayloadQuery.ts
 index fa4acb3..5e27b2c 100644
 --- a/core/ui/vault/swap/limit/queries/useLimitSwapKeysignPayloadQuery.ts
