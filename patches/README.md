@@ -22,7 +22,7 @@
 | [0016](0016-rive-canvas.patch) | [Переход с WebGL 2 на Canvas 2D](0016-rive-canvas.md) | 0014, 0015 |
 | [0017](0017-magic-enable-asset.patch) | [Включение сети и актива по клику на счёт](0017-magic-enable-asset.md) | 0010, 0014 |
 | [0018](0018-magic-time.patch) | [Оценка времени маршрута Magic](0018-magic-time.md) | 0009, контекст 0010 и 0011 |
-| [0019](0019-utxo-swap-amount.patch) | [Резерв комиссии и сверка суммы Swap в UTXO-сетях](0019-utxo-swap-amount.md) | Нет |
+| [0019](0019-utxo-swap-amount.patch) | [Резерв сети и проверка суммы Swap до подписи](0019-utxo-swap-amount.md) | Нет |
 
 ## Границы Magic
 

@@ -10,10 +10,8 @@ import { createRequire } from 'node:module'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import {
-  buildCheckedSwapPayload,
-  getUtxoSwapAmount,
-} from './core/ui/vault/swap/utxoSwap.ts'
+import { buildCheckedSwapPayload } from './core/ui/vault/swap/swapFunding.ts'
+import { getSwapMaxAmount } from './core/ui/vault/swap/swapMax.ts'
 
 const i18next = createRequire(import.meta.url)('i18next')
 await i18next.init({ lng: 'en', resources: { en: { translation: {} } } })
@@ -102,7 +100,7 @@ for (const [inputs, shortfall] of [
     'LTC balance click covers the actual fee for ' + inputs.length + ' inputs',
     async () => {
       values = [...inputs]
-      const amount = await getUtxoSwapAmount({ ...fromCoin, balance })
+      const amount = await getSwapMaxAmount({ coin: fromCoin, balance })
       assert.ok(amount > balance - 10000n && amount < balance)
       const actual = await plan(await buildCheckedSwapPayload(request(amount)))
       assert.equal(BigInt(actual.amount.toString()), amount)
@@ -122,7 +120,7 @@ test('reject a stale quote, a reduced deposit or a fee spike, preserve manual am
     )
   )
   await assert.rejects(buildCheckedSwapPayload({ ...input, amount: '0.31' }))
-  const max = await getUtxoSwapAmount({ ...fromCoin, balance: 33269745n })
+  const max = await getSwapMaxAmount({ coin: fromCoin, balance: 33269745n })
   rate = 100
   try {
     await assert.rejects(buildCheckedSwapPayload(request(max)))
@@ -132,16 +130,16 @@ test('reject a stale quote, a reduced deposit or a fee spike, preserve manual am
 })
 test('exclude dust and unavailable inputs, respect the displayed balance', async () => {
   values = [3000, 1]
-  assert.equal(await getUtxoSwapAmount({ ...fromCoin, balance: 3001n }), 0n)
+  assert.equal(await getSwapMaxAmount({ coin: fromCoin, balance: 3001n }), 0n)
   values = [100000, 1000]
-  const amount = await getUtxoSwapAmount({ ...fromCoin, balance: 200000n })
+  const amount = await getSwapMaxAmount({ coin: fromCoin, balance: 200000n })
   assert.ok(amount < 100000n - 2940n)
   assert.ok(
-    (await getUtxoSwapAmount({ ...fromCoin, balance: 50000n })) < 50000n
+    (await getSwapMaxAmount({ coin: fromCoin, balance: 50000n })) < 50000n
   )
   rate = 0
   try {
-    await assert.rejects(getUtxoSwapAmount({ ...fromCoin, balance: 100000n }))
+    await assert.rejects(getSwapMaxAmount({ coin: fromCoin, balance: 100000n }))
   } finally {
     rate = 1
   }
@@ -167,6 +165,8 @@ test('BTC prebuilt PSBT keeps its verified recipient amount, never re-plans', as
     txPayload: psbt.toBuffer(),
   })
   input.fromCoin = { ...chainFeeCoin[Chain.Bitcoin], address: source }
+  const max = await getSwapMaxAmount({ coin: input.fromCoin, balance: 100000n })
+  assert.ok(max > 0n && max < 100000n)
   const payload = await buildCheckedSwapPayload(input)
   assert.equal(payload.signData.case, 'signBitcoin')
   input.swapQuote.requestedAmount = 100000n
@@ -193,8 +193,8 @@ for (const [chain, prefix] of [
       values = [40000000, 60000000]
       rate = chain === Chain.Dogecoin ? 4000 : 2
       try {
-        const amount = await getUtxoSwapAmount({
-          ...source,
+        const amount = await getSwapMaxAmount({
+          coin: source,
           balance: 100000000n,
         })
         assert.ok(amount > 0n && amount < 100000000n)

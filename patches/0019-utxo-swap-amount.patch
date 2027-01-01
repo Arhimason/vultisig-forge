@@ -1,49 +1,53 @@
 diff --git a/core/ui/vault/swap/components/CoinBalance.tsx b/core/ui/vault/swap/components/CoinBalance.tsx
-index 4f8465d..78f4f6e 100644
+index 4f8465d..5facf52 100644
 --- a/core/ui/vault/swap/components/CoinBalance.tsx
 +++ b/core/ui/vault/swap/components/CoinBalance.tsx
-@@ -6,7 +6,9 @@ import { Spinner } from '@lib/ui/loaders/Spinner'
+@@ -6,15 +6,19 @@ import { Spinner } from '@lib/ui/loaders/Spinner'
  import { ValueProp } from '@lib/ui/props'
  import { MatchQuery } from '@lib/ui/query/components/MatchQuery'
  import { Text, text } from '@lib/ui/text'
 +import { useQuery } from '@tanstack/react-query'
  import { fromChainAmount } from '@vultisig/core-chain/amount/fromChainAmount'
-+import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
  import { extractAccountCoinKey } from '@vultisig/core-chain/coin/AccountCoin'
  import { CoinKey } from '@vultisig/core-chain/coin/Coin'
++import { isFeeCoin } from '@vultisig/core-chain/coin/utils/isFeeCoin'
  import { formatAmount } from '@vultisig/lib-utils/formatAmount'
-@@ -15,6 +17,8 @@ import { useTranslation } from 'react-i18next'
+ import { match } from '@vultisig/lib-utils/match'
+ import { useTranslation } from 'react-i18next'
  import styled from 'styled-components'
  
- import { useFromAmount } from '../state/fromAmount'
-+import { getUtxoSwapAmount } from '../utxoSwap'
+-import { useFromAmount } from '../state/fromAmount'
++import { useFromAmountState, useSwapMaxScope } from '../state/fromAmount'
++import { getSwapMaxAmount } from '../swapMax'
 +
  const Container = styled.div`
    ${text({
      color: 'shy',
-@@ -28,8 +32,7 @@ const Container = styled.div`
+@@ -28,15 +32,28 @@ const Container = styled.div`
  
  /**
   * Balance of a swap card's coin. On the From card, tapping it fills the From
 - * amount with the full balance; on the To card it is display-only, since the
 - * To coin's balance means nothing as a From amount.
-+ * amount after any UTXO fee and change reserve. The To balance is display-only.
++ * amount after reserving network costs. The To balance is display-only.
   */
  export const CoinBalance = ({ value }: ValueProp<CoinKey>) => {
    const { t } = useTranslation()
-@@ -37,6 +40,19 @@ export const CoinBalance = ({ value }: ValueProp<CoinKey>) => {
+   const coin = useCurrentVaultCoin(value)
    const query = useBalanceQuery(extractAccountCoinKey(coin))
-   const [, setFromValue] = useFromAmount()
+-  const [, setFromValue] = useFromAmount()
++  const [, setFromValue] = useFromAmountState()
++  const scope = useSwapMaxScope()
    const side = useTransferDirection()
 +  const { chain, address } = coin
 +  const balanceAmount = query.data
-+  const reserve = side === 'from' && isChainOfKind(chain, 'utxo')
++  const reserve = side === 'from' && isFeeCoin(coin)
 +  const spendable = useQuery({
-+    queryKey: ['utxoSwapAmount', chain, address, balanceAmount?.toString()],
++    queryKey: ['swapMaxAmount', chain, address, balanceAmount?.toString()],
 +    enabled: reserve && !!balanceAmount,
 +    queryFn: () =>
 +      reserve && balanceAmount
-+        ? getUtxoSwapAmount({ chain, address, balance: balanceAmount })
++        ? getSwapMaxAmount({ coin, balance: balanceAmount })
 +        : 0n,
 +    retry: false,
 +    staleTime: 15000,
@@ -51,7 +55,7 @@ index 4f8465d..78f4f6e 100644
  
    return (
      <Container>
-@@ -52,11 +68,24 @@ export const CoinBalance = ({ value }: ValueProp<CoinKey>) => {
+@@ -52,11 +69,38 @@ export const CoinBalance = ({ value }: ValueProp<CoinKey>) => {
            )
  
            return match(side, {
@@ -71,10 +75,24 @@ index 4f8465d..78f4f6e 100644
 +              return (
 +                <UnstyledButton
 +                  disabled={reserve && (!valueToFill || spendable.isFetching)}
-+                  onClick={() => setFromValue(valueToFill ?? null)}
++                  onClick={() => {
++                    if (valueToFill)
++                      setFromValue({
++                        amount: valueToFill,
++                        decimals: coin.decimals,
++                        estimateFor: reserve ? scope : undefined,
++                      })
++                  }}
 +                >
 +                  {balance}
 +                  {reserve && spendable.isFetching && <Spinner />}
++                  {reserve &&
++                    valueToFill === null &&
++                    ' · ' + t('swap_no_routes_found')}
++                  {reserve &&
++                    amount > 0n &&
++                    valueToFill === 0n &&
++                    ' · ' + t('insufficient_balance')}
 +                </UnstyledButton>
 +              )
 +            },
@@ -82,7 +100,7 @@ index 4f8465d..78f4f6e 100644
            })
          }}
 diff --git a/core/ui/vault/swap/keysignPayload/query.ts b/core/ui/vault/swap/keysignPayload/query.ts
-index b5a6019..57dad51 100644
+index b5a6019..52aac83 100644
 --- a/core/ui/vault/swap/keysignPayload/query.ts
 +++ b/core/ui/vault/swap/keysignPayload/query.ts
 @@ -7,10 +7,7 @@ import { useCurrentVaultCoin } from '@core/ui/vault/state/currentVaultCoins'
@@ -101,33 +119,134 @@ index b5a6019..57dad51 100644
  import { useFromAmount } from '../state/fromAmount'
  import { useSwapFromCoin } from '../state/fromCoin'
  import { useSwapToCoin } from '../state/toCoin'
-+import { buildCheckedSwapPayload } from '../utxoSwap'
++import { buildCheckedSwapPayload } from '../swapFunding'
  
  type GetSwapKeysignAmountInput = {
    fromAmount: bigint
-@@ -83,7 +81,7 @@ export const useSwapKeysignPayloadQuery = (swapQuote: SwapQuote) => {
+@@ -38,7 +36,9 @@ export const getSwapKeysignAmount = ({
+ }: GetSwapKeysignAmountInput): string =>
+   bigIntToDecimalString(fromAmount, decimals)
+ 
+-export const useSwapKeysignPayloadQuery = (swapQuote: SwapQuote) => {
++export const useSwapKeysignPayloadQuery = (
++  swapQuote: SwapQuote | undefined
++) => {
+   const [fromCoinKey] = useSwapFromCoin()
+   const [toCoinKey] = useSwapToCoin()
+   const [fromAmount] = useFromAmount()
+@@ -52,7 +52,7 @@ export const useSwapKeysignPayloadQuery = (swapQuote: SwapQuote) => {
+   const [{ gasLimit }] = useAdvancedSwapSettings()
+   const gasLimitOverride = gasLimit ? BigInt(gasLimit) : undefined
+ 
+-  const input: BuildSwapKeysignPayloadInput = {
++  const input: BuildSwapKeysignPayloadInput | undefined = swapQuote && {
+     fromCoin,
+     toCoin,
+     amount: getSwapKeysignAmount({
+@@ -70,9 +70,11 @@ export const useSwapKeysignPayloadQuery = (swapQuote: SwapQuote) => {
+   }
+ 
+   return useQuery({
++    enabled: !!input,
++    retry: false,
+     queryKey: [
+       'swapKeysignPayload',
+-      {
++      input && {
+         ...omit(
+           input,
+           'walletCore',
+@@ -83,7 +85,7 @@ export const useSwapKeysignPayloadQuery = (swapQuote: SwapQuote) => {
          gasLimitOverride: gasLimitOverride?.toString(),
        },
      ],
 -    queryFn: () => buildSwapKeysignPayload(input),
-+    queryFn: () => buildCheckedSwapPayload(input),
++    queryFn: () => buildCheckedSwapPayload(shouldBePresent(input)),
+     ...noRefetchQueryOptions,
+   })
+ }
+diff --git a/core/ui/vault/swap/limit/queries/useLimitSwapKeysignPayloadQuery.ts b/core/ui/vault/swap/limit/queries/useLimitSwapKeysignPayloadQuery.ts
+index fa4acb3..5e27b2c 100644
+--- a/core/ui/vault/swap/limit/queries/useLimitSwapKeysignPayloadQuery.ts
++++ b/core/ui/vault/swap/limit/queries/useLimitSwapKeysignPayloadQuery.ts
+@@ -9,6 +9,7 @@ import { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
+ import { buildLimitSwapKeysignPayload } from '@vultisig/core-mpc/keysign/swap/buildLimitSwapKeysignPayload'
+ import { omit } from '@vultisig/lib-utils/record/omit'
+ 
++import { checkSwapFunding } from '../../swapFunding'
+ import { getLimitSwapKeysignPayloadInput } from '../keysignPayloadInput'
+ 
+ type UseLimitSwapKeysignPayloadQueryInput = {
+@@ -77,7 +78,12 @@ export const useLimitSwapKeysignPayloadQuery = ({
+         expectedToAmount: expectedToAmount.toString(),
+       },
+     ],
+-    queryFn: () => buildLimitSwapKeysignPayload(input),
++    queryFn: async () =>
++      checkSwapFunding({
++        ...input,
++        keysignPayload: await buildLimitSwapKeysignPayload(input),
++      }),
++    retry: false,
      ...noRefetchQueryOptions,
    })
  }
 diff --git a/core/ui/vault/swap/mutations/useRefreshSwapQuoteMutation.ts b/core/ui/vault/swap/mutations/useRefreshSwapQuoteMutation.ts
-index f928bf9..0381247 100644
+index f928bf9..718ed88 100644
 --- a/core/ui/vault/swap/mutations/useRefreshSwapQuoteMutation.ts
 +++ b/core/ui/vault/swap/mutations/useRefreshSwapQuoteMutation.ts
 @@ -18,6 +18,7 @@ export const useRefreshSwapQuoteMutation = () => {
    const { mutate, isPending, error } = useMutation({
      mutationFn: () => {
        const queryKeys: QueryKey[] = [
-+        ['utxoSwapAmount', fromCoinKey.chain, address],
++        ['swapMaxAmount', fromCoinKey.chain, address],
          getBalanceQueryKey({
            ...fromCoinKey,
            address,
+@@ -25,10 +26,10 @@ export const useRefreshSwapQuoteMutation = () => {
+       ]
+ 
+       if (fromAmount) {
+-        queryKeys.push([swapQuoteQueryKeyPrefix])
++        queryKeys.push([swapQuoteQueryKeyPrefix], ['swapKeysignPayload'])
+       }
+ 
+-      return refetchQueries(queryKeys)
++      return refetchQueries(...queryKeys)
+     },
+   })
+ 
+diff --git a/core/ui/vault/swap/queries/buildSwapQuoteInput.ts b/core/ui/vault/swap/queries/buildSwapQuoteInput.ts
+index 74d3520..4892f05 100644
+--- a/core/ui/vault/swap/queries/buildSwapQuoteInput.ts
++++ b/core/ui/vault/swap/queries/buildSwapQuoteInput.ts
+@@ -1,3 +1,4 @@
++import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
+ import { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
+ import { VultDiscountTier } from '@vultisig/core-chain/swap/affiliate/config'
+ import { FindSwapQuoteInput } from '@vultisig/core-chain/swap/quote/findSwapQuote'
+@@ -27,14 +28,17 @@ export const buildSwapQuoteInput = ({
+   slippageTolerance,
+   recipient,
+ }: BuildSwapQuoteInput): FindSwapQuoteInput => {
+-  const baseInput = {
++  const baseInput: FindSwapQuoteInput = {
+     from,
+     to,
+     amount,
+     referral: referral ?? undefined,
+     slippageTolerance,
+     recipient,
+-    excludeProviders: clientSwapQuoteProviderExclusions,
++    // The TRON signer supports native deposits but rejects general swaps.
++    excludeProviders: isChainOfKind(from.chain, 'tron')
++      ? [...clientSwapQuoteProviderExclusions, 'SwapKit']
++      : clientSwapQuoteProviderExclusions,
+   }
+ 
+   if (productBrand === 'station') {
 diff --git a/core/ui/vault/swap/queries/useSwapValidationQuery.ts b/core/ui/vault/swap/queries/useSwapValidationQuery.ts
-index 307e24a..a302185 100644
+index 307e24a..0b2636e 100644
 --- a/core/ui/vault/swap/queries/useSwapValidationQuery.ts
 +++ b/core/ui/vault/swap/queries/useSwapValidationQuery.ts
 @@ -1,6 +1,7 @@
@@ -138,7 +257,27 @@ index 307e24a..a302185 100644
  import { extractAccountCoinKey } from '@vultisig/core-chain/coin/AccountCoin'
  import { areEqualCoins } from '@vultisig/core-chain/coin/Coin'
  import { BoundSwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
-@@ -160,6 +161,9 @@ export const useSwapValidationQuery = () => {
+@@ -11,11 +12,18 @@ import { useEffect, useState } from 'react'
+ import { useBalanceQuery } from '../../../chain/coin/queries/useBalanceQuery'
+ import { useAssertWalletCore } from '../../../chain/providers/WalletCoreProvider'
+ import { useCurrentVaultCoin } from '../../state/currentVaultCoins'
++import { useSwapKeysignPayloadQuery } from '../keysignPayload/query'
+ import { useSwapQuoteQuery } from '../queries/useSwapQuoteQuery'
+ import { useAdvancedSwapSettings } from '../state/advancedSettings'
+-import { useFromAmount } from '../state/fromAmount'
++import {
++  useFromAmount,
++  useFromAmountState,
++  useSwapMaxScope,
++} from '../state/fromAmount'
+ import { useSwapFromCoin } from '../state/fromCoin'
++import { useSwapRouteOverride } from '../state/routeOverride'
+ import { useSwapToCoin } from '../state/toCoin'
++import { SwapShortfall } from '../swapFunding'
+ 
+ /** Input for swap amount and balance validation. */
+ type GetSwapBalanceValidationErrorInput = {
+@@ -160,6 +168,9 @@ export const useSwapValidationQuery = () => {
        swapQuote: firmSwapQuoteQuery,
      },
      joinData: ({ balance, swapQuote }) => {
@@ -148,25 +287,552 @@ index 307e24a..a302185 100644
        return (
          getSwapBalanceValidationError({ amount, balance }) ??
          getSwapQuoteExpiryValidationError({ quote: swapQuote, now })
+@@ -174,6 +185,42 @@ export const useSwapValidationQuery = () => {
+     externalRecipient,
+     walletCore,
+   })
++  const quote =
++    !immediateError && combined.data === null && !combined.error
++      ? firmSwapQuoteQuery.data
++      : undefined
++  const plan = useSwapKeysignPayloadQuery(quote)
++  const [entry, setEntry] = useFromAmountState()
++  const scope = useSwapMaxScope()
++  const [override] = useSwapRouteOverride()
++  // Requote at most once when MAX underestimated the selected route. Never
++  // resize typed amounts, a manual route, or a previously reviewed swap.
++  const estimating =
++    !!entry.estimateFor && entry.estimateFor === scope && !override
++  const settled =
++    immediateError ||
++    combined.error ||
++    combined.data ||
++    (quote && !plan.isPending)
++  useEffect(() => {
++    if (!entry.estimateFor || (estimating && !settled)) return
++    const maximum =
++      estimating && quote && plan.error instanceof SwapShortfall
++        ? plan.error.maximum
++        : undefined
++    setEntry(current =>
++      current !== entry
++        ? current
++        : {
++            decimals: entry.decimals,
++            amount:
++              maximum && maximum > 0n && entry.amount && maximum < entry.amount
++                ? maximum
++                : entry.amount,
++          }
++    )
++  }, [entry, estimating, settled, plan.error, quote, setEntry])
++
+   if (immediateError) {
+     return {
+       data: immediateError,
+@@ -182,5 +229,11 @@ export const useSwapValidationQuery = () => {
+     }
+   }
+ 
++  if (quote) {
++    if (plan.isPending || estimating)
++      return { data: undefined, error: null, isPending: true }
++    if (plan.error)
++      return { data: undefined, error: plan.error, isPending: false }
++  }
+   return combined
+ }
+diff --git a/core/ui/vault/swap/state/fromAmount.ts b/core/ui/vault/swap/state/fromAmount.ts
+index e4eb887..b6bbe82 100644
+--- a/core/ui/vault/swap/state/fromAmount.ts
++++ b/core/ui/vault/swap/state/fromAmount.ts
+@@ -2,7 +2,9 @@ import { rescaleChainAmount } from '@core/ui/chain/utils/rescaleChainAmount'
+ import { useCurrentVaultCoin } from '@core/ui/vault/state/currentVaultCoins'
+ import { setupStateProvider } from '@lib/ui/state/setupStateProvider'
+ 
++import { useAdvancedSwapSettings } from './advancedSettings'
+ import { useSwapFromCoin } from './fromCoin'
++import { useSwapToCoin } from './toCoin'
+ 
+ /**
+  * The From amount in base units, together with the decimals it was entered
+@@ -13,6 +15,23 @@ import { useSwapFromCoin } from './fromCoin'
+ type FromAmountState = {
+   amount: bigint | null
+   decimals: number
++  // Only a balance click can opt in. Every ordinary edit discards this marker.
++  estimateFor?: string
++}
++
++export const useSwapMaxScope = () => {
++  const [from] = useSwapFromCoin()
++  const [to] = useSwapToCoin()
++  const [settings] = useAdvancedSwapSettings()
++  const { address } = useCurrentVaultCoin(from)
++  return JSON.stringify([
++    address,
++    from.chain,
++    from.id,
++    to.chain,
++    to.id,
++    settings,
++  ])
+ }
+ 
+ export const [FromAmountProvider, useFromAmountState] =
+diff --git a/core/ui/vault/swap/swapFunding.ts b/core/ui/vault/swap/swapFunding.ts
+new file mode 100644
+index 0000000..f9a1b26
+--- /dev/null
++++ b/core/ui/vault/swap/swapFunding.ts
+@@ -0,0 +1,205 @@
++import { toChainAmount } from '@vultisig/core-chain/amount/toChainAmount'
++import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
++import { getOpStackFeeSurcharge } from '@vultisig/core-chain/chains/evm/opStack/getOpStackFeeSurcharge'
++import { isOpStackChain } from '@vultisig/core-chain/chains/evm/opStack/opStackChains'
++import { getNearSendLimits } from '@vultisig/core-chain/chains/near/sendLimits'
++import { solanaConfig } from '@vultisig/core-chain/chains/solana/solanaConfig'
++import { getCoinBalance } from '@vultisig/core-chain/coin/balance'
++import { Coin } from '@vultisig/core-chain/coin/Coin'
++import { isFeeCoin } from '@vultisig/core-chain/coin/utils/isFeeCoin'
++import { getSwapDestinationAddress } from '@vultisig/core-chain/swap/keysign/getSwapDestinationAddress'
++import { SwapQuote } from '@vultisig/core-chain/swap/quote/SwapQuote'
++import { getBlockchainSpecificValue } from '@vultisig/core-mpc/keysign/chainSpecific/KeysignChainSpecific'
++import { getErc20ApproveAmounts } from '@vultisig/core-mpc/keysign/erc20/getErc20ApproveAmounts'
++import { BuildKeysignPayloadError } from '@vultisig/core-mpc/keysign/error'
++import { getFeeAmount } from '@vultisig/core-mpc/keysign/fee'
++import { getKeysignFeeCoin } from '@vultisig/core-mpc/keysign/fee/getKeysignFeeCoin'
++import {
++  buildSwapKeysignPayload,
++  BuildSwapKeysignPayloadInput,
++} from '@vultisig/core-mpc/keysign/swap/build'
++import { KeysignPayload } from '@vultisig/core-mpc/types/vultisig/keysign/v1/keysign_message_pb'
++import { bigIntMax } from '@vultisig/lib-utils/bigint/bigIntMax'
++import { bigIntToDecimalString } from '@vultisig/lib-utils/bigint/bigIntToDecimalString'
++import { t } from 'i18next'
++
++import {
++  addTronMemoFee,
++  fetchTronMemoFee,
++} from '../../mpc/keysign/fee/tronMemoFee'
++import {
++  getSolanaSwapReserve,
++  getTronBandwidthFee,
++  getTronSwapBytes,
++} from './swapResources'
++import { assertUtxoSwapAmount } from './utxoSwap'
++
++export class SwapShortfall extends Error {
++  constructor(
++    coin: Coin,
++    missing: bigint,
++    readonly maximum?: bigint
++  ) {
++    const label = isFeeCoin(coin)
++      ? t('send_insufficient_balance_for_fee')
++      : t('insufficient_balance')
++    const value = bigIntToDecimalString(missing, coin.decimals)
++    const display = value.includes('.') ? value.replace(/\.?0+$/, '') : value
++    super(`${label} (−${display} ${coin.ticker})`)
++  }
++}
++
++type CheckSwapFundingInput = Pick<
++  BuildSwapKeysignPayloadInput,
++  'fromCoin' | 'fromPublicKey' | 'walletCore'
++> & {
++  amount: bigint
++  keysignPayload: KeysignPayload
++  swapQuote?: SwapQuote
++}
++
++// Called inside the refetchable builder. Re-read both balances here, even
++// when the token is visible but its native fee coin is hidden in the vault.
++export const checkSwapFunding = async ({
++  fromCoin,
++  amount,
++  fromPublicKey,
++  walletCore,
++  keysignPayload,
++  swapQuote,
++}: CheckSwapFundingInput) => {
++  const { chain, address } = fromCoin
++  if (amount <= 0n || keysignPayload.toAmount !== amount.toString())
++    throw new Error(t('swap_quote_expired'))
++  const input = { keysignPayload, walletCore, publicKey: fromPublicKey }
++  if (isChainOfKind(chain, 'utxo')) {
++    await assertUtxoSwapAmount(input, amount)
++    return keysignPayload
++  }
++  // The SDK has already checked the live account, storage and frozen gas.
++  if (isChainOfKind(chain, 'near') && isFeeCoin(fromCoin)) return keysignPayload
++
++  const feeCoin = getKeysignFeeCoin(keysignPayload)
++  const separate = !isFeeCoin(fromCoin) && isFeeCoin(feeCoin)
++  const [balance, gas, fee] = await Promise.all([
++    getCoinBalance(fromCoin),
++    separate ? getCoinBalance({ ...feeCoin, address }) : undefined,
++    getFeeAmount(input),
++  ])
++  if (
++    typeof balance !== 'bigint' ||
++    balance < 0n ||
++    (separate && (typeof gas !== 'bigint' || gas < 0n)) ||
++    typeof fee !== 'bigint' ||
++    fee < 0n ||
++    (!fee && !isChainOfKind(chain, 'tron'))
++  )
++    throw new Error(t('failed_to_load'))
++  if (separate && balance < amount)
++    throw new SwapShortfall(fromCoin, amount - balance)
++
++  const tx =
++    swapQuote && 'general' in swapQuote.quote
++      ? swapQuote.quote.general.tx
++      : undefined
++  const nativeAmount = separate ? 0n : amount
++  let reserve = fee
++  if (isChainOfKind(chain, 'evm')) {
++    const approve = keysignPayload.erc20ApprovePayload
++    if (approve) {
++      // Approvals inherit the swap gas cap but have their own calldata size.
++      let approvalFee = fee
++      if (isOpStackChain(chain)) {
++        const { gasLimit, maxFeePerGasWei } = getBlockchainSpecificValue(
++          keysignPayload.blockchainSpecific,
++          'ethereumSpecific'
++        )
++        approvalFee =
++          BigInt(gasLimit) * BigInt(maxFeePerGasWei) +
++          (await getOpStackFeeSurcharge({
++            chain,
++            gasLimit: BigInt(gasLimit),
++            callDataSize: 4 + 2 * 32, // approve(address,uint256)
++          }))
++      }
++      reserve += approvalFee * BigInt(getErc20ApproveAmounts(approve).length)
++    }
++    if (tx && 'evm' in tx) {
++      const value = BigInt(tx.evm.value || '0')
++      if (value < nativeAmount) throw new Error(t('swap_quote_expired'))
++      reserve += value - nativeAmount
++    }
++  }
++  if (isChainOfKind(chain, 'solana')) {
++    if (tx && 'solana' in tx)
++      reserve = getSolanaSwapReserve({
++        ...tx.solana,
++        fee,
++        address,
++        nativeAmount,
++      })
++    reserve += BigInt(solanaConfig.walletRentExemptLamports)
++  }
++  if (isChainOfKind(chain, 'tron')) {
++    const [bandwidth, withMemo] = await Promise.all([
++      getTronBandwidthFee({ address, bytes: await getTronSwapBytes(input) }),
++      addTronMemoFee({
++        fee,
++        chain,
++        isNativeToken: isFeeCoin(fromCoin),
++        memo: keysignPayload.memo,
++        memoFee: fetchTronMemoFee,
++      }),
++    ])
++    // Native SDK gas includes bandwidth or activation. TRC-20 gas covers energy only.
++    const covered =
++      !separate && keysignPayload.blockchainSpecific.case === 'tronSpecific'
++        ? keysignPayload.blockchainSpecific.value.gasEstimation
++        : 0n
++    reserve = withMemo + bigIntMax(0n, bandwidth - covered)
++  }
++
++  const available = gas ?? balance
++  const missing = nativeAmount + reserve - available
++  if (missing > 0n)
++    throw new SwapShortfall(
++      feeCoin,
++      missing,
++      separate ? undefined : available - reserve
++    )
++  return keysignPayload
++}
++
++export const buildCheckedSwapPayload = async (
++  input: BuildSwapKeysignPayloadInput
++) => {
++  const amount = toChainAmount(input.amount, input.fromCoin.decimals)
++  const { fromCoin, swapQuote } = input
++  const expired = () =>
++    swapQuote.expiresAt !== undefined && swapQuote.expiresAt <= Date.now()
++  if (amount <= 0n || swapQuote.requestedAmount !== amount || expired())
++    throw new Error(t('swap_quote_expired'))
++  const keysignPayload = await buildSwapKeysignPayload(input).catch(
++    async error => {
++      // The SDK rejects an underfunded NEAR send before returning a payload.
++      // Only a fresh, lower limit can trigger a new quote. Preserve other errors.
++      if (
++        isChainOfKind(fromCoin.chain, 'near') &&
++        isFeeCoin(fromCoin) &&
++        error instanceof BuildKeysignPayloadError &&
++        error.type === 'not-enough-funds'
++      ) {
++        const { maxSendable } = await getNearSendLimits({
++          address: fromCoin.address,
++          receiver: getSwapDestinationAddress({ quote: swapQuote, fromCoin }),
++        })
++        if (amount > maxSendable)
++          throw new SwapShortfall(fromCoin, amount - maxSendable, maxSendable)
++      }
++      throw error
++    }
++  )
++  await checkSwapFunding({ ...input, amount, keysignPayload })
++  if (expired()) throw new Error(t('swap_quote_expired'))
++  return keysignPayload
++}
+diff --git a/core/ui/vault/swap/swapMax.ts b/core/ui/vault/swap/swapMax.ts
+new file mode 100644
+index 0000000..bfdb3b8
+--- /dev/null
++++ b/core/ui/vault/swap/swapMax.ts
+@@ -0,0 +1,118 @@
++import { getMaxSendableAmount } from '@vultisig/core-chain/amount/getMaxSendableAmount'
++import { Chain } from '@vultisig/core-chain/Chain'
++import {
++  ChainKindRecordUnion,
++  toChainKindRecordUnion,
++} from '@vultisig/core-chain/ChainKind'
++import {
++  getCosmosFeeAmount,
++  MAYA_SEND_FEE_BASE_UNITS,
++} from '@vultisig/core-chain/chains/cosmos/gas'
++import { getThorNetworkInfo } from '@vultisig/core-chain/chains/cosmos/thor/getThorNetworkInfo'
++import { getOpStackFeeSurcharge } from '@vultisig/core-chain/chains/evm/opStack/getOpStackFeeSurcharge'
++import { isOpStackChain } from '@vultisig/core-chain/chains/evm/opStack/opStackChains'
++import { getNearSendLimits } from '@vultisig/core-chain/chains/near/sendLimits'
++import { getRippleNetworkInfo } from '@vultisig/core-chain/chains/ripple/network/info'
++import { getDynamicPriorityFeePrice } from '@vultisig/core-chain/chains/solana/getDynamicPriorityFeePrice'
++import { solanaConfig } from '@vultisig/core-chain/chains/solana/solanaConfig'
++import { suiGasBudget } from '@vultisig/core-chain/chains/sui/config'
++import { AccountCoin } from '@vultisig/core-chain/coin/AccountCoin'
++import { isFeeCoin } from '@vultisig/core-chain/coin/utils/isFeeCoin'
++import { getEvmRouterDepositFee } from '@vultisig/core-chain/tx/fee/evm/getEvmRouterDepositFee'
++import { getTonFeeAmount } from '@vultisig/core-mpc/keysign/fee/resolvers/ton'
++import { bigIntMax } from '@vultisig/lib-utils/bigint/bigIntMax'
++import { matchRecordUnion } from '@vultisig/lib-utils/matchRecordUnion'
++import { t } from 'i18next'
++
++import { fetchTronMemoFee } from '../../mpc/keysign/fee/tronMemoFee'
++import { getTronBandwidthFee } from './swapResources'
++import { getUtxoSwapAmount } from './utxoSwap'
++
++// Before a route exists, price a deposit in the source chain's own units.
++// The selected transaction will be priced again, including any extra calls.
++export const getSwapMaxAmount = async ({
++  coin,
++  balance,
++}: {
++  coin: AccountCoin
++  balance: bigint
++}) => {
++  const { chain, address } = coin
++  if (!isFeeCoin(coin)) return balance
++  const after = (fee: bigint) => {
++    if (fee < 0n || (!fee && chain !== Chain.Tron))
++      throw new Error(t('failed_to_load'))
++    return getMaxSendableAmount({ chain, balance, fee })
++  }
++  const unsupported = () => null
++  return matchRecordUnion<
++    ChainKindRecordUnion,
++    bigint | null | Promise<bigint>
++  >(toChainKindRecordUnion(chain), {
++    utxo: source => getUtxoSwapAmount({ chain: source, address, balance }),
++    evm: async source => {
++      const { fee, gasLimit } = await getEvmRouterDepositFee(source)
++      // Price the envelope first. The SDK prices the actual route calldata later.
++      const surcharge = isOpStackChain(source)
++        ? await getOpStackFeeSurcharge({
++            chain: source,
++            gasLimit,
++            callDataSize: 0,
++          })
++        : 0n
++      return after(fee + surcharge)
++    },
++    solana: async () => {
++      const micros =
++        BigInt(await getDynamicPriorityFeePrice()) *
++        BigInt(solanaConfig.priorityFeeLimit)
++      return after(BigInt(solanaConfig.baseFee) + (micros + 999999n) / 1000000n)
++    },
++    cosmos: async source => {
++      if (source === Chain.THORChain)
++        return after(BigInt((await getThorNetworkInfo()).native_tx_fee_rune))
++      if (source === Chain.MayaChain) return after(MAYA_SEND_FEE_BASE_UNITS)
++      return after(await getCosmosFeeAmount({ chain: source }))
++    },
++    ripple: async () => {
++      // getCoinBalance already removed this account's base and owner reserves.
++      const { validated_ledger, load_factor, load_base } =
++        await getRippleNetworkInfo()
++      if (!validated_ledger) throw new Error(t('failed_to_load'))
++      return after(
++        bigIntMax(
++          15n,
++          ((BigInt(validated_ledger.base_fee) * BigInt(load_factor)) /
++            BigInt(load_base)) *
++            2n
++        )
++      )
++    },
++    near: async () => {
++      // A deposit to another implicit account is the upper gas bound.
++      const { amount, gasReservation, storageReserve, maxSendable } =
++        await getNearSendLimits({
++          address,
++          receiver: '0'.repeat(64),
++        })
++      return balance < amount
++        ? after(gasReservation + storageReserve)
++        : maxSendable
++    },
++    sui: () => after(suiGasBudget),
++    ton: () => after(getTonFeeAmount(coin)),
++    tron: async () => {
++      // Up to 345 signed bytes with memo plus the 64-byte result allowance.
++      const [bandwidth, memo] = await Promise.all([
++        getTronBandwidthFee({ address, bytes: 345 + 64 }),
++        fetchTronMemoFee(),
++      ])
++      return after(bandwidth + memo)
++    },
++    // No executable source route in this SDK. Never default to the whole balance.
++    cardano: unsupported,
++    bittensor: unsupported,
++    polkadot: unsupported,
++    qbtc: unsupported,
++  })
++}
+diff --git a/core/ui/vault/swap/swapResources.ts b/core/ui/vault/swap/swapResources.ts
+new file mode 100644
+index 0000000..501e3b5
+--- /dev/null
++++ b/core/ui/vault/swap/swapResources.ts
+@@ -0,0 +1,99 @@
++import { ASSOCIATED_TOKEN_PROGRAM_ID } from '@solana/spl-token'
++import { SystemProgram, VersionedTransaction } from '@solana/web3.js'
++import { TW } from '@trustwallet/wallet-core'
++import { getSolanaMessageFee } from '@vultisig/core-chain/chains/solana/computeBudget'
++import { solanaConfig } from '@vultisig/core-chain/chains/solana/solanaConfig'
++import { queryTron } from '@vultisig/core-chain/chains/tron/queryTron'
++import { getTronSigningInputs } from '@vultisig/core-mpc/keysign/signingInputs/resolvers/tron'
++import { bigIntMax } from '@vultisig/lib-utils/bigint/bigIntMax'
++import { Buffer } from 'buffer'
++import { t } from 'i18next'
++
++// The two bandwidth pools cannot be combined. If neither covers the signed
++// transaction, the entire byte count burns TRX, on top of any TRC-20 energy.
++export const getTronBandwidthFee = async ({
++  address,
++  bytes,
++}: {
++  address: string
++  bytes: number
++}) => {
++  const resources = await queryTron<{
++    NetLimit?: number
++    NetUsed?: number
++    freeNetLimit?: number
++    freeNetUsed?: number
++  }>('/wallet/getaccountresource', { body: { address, visible: true } })
++  if (
++    Math.max(
++      (resources.NetLimit ?? 0) - (resources.NetUsed ?? 0),
++      (resources.freeNetLimit ?? 0) - (resources.freeNetUsed ?? 0)
++    ) >= bytes
++  )
++    return 0n
++  const { chainParameter } = await queryTron<{
++    chainParameter: { key: string; value?: number }[]
++  }>('/wallet/getchainparameters', { body: {} })
++  const rate = chainParameter.find(p => p.key === 'getTransactionFee')?.value
++  if (!rate || !Number.isSafeInteger(rate) || rate < 0)
++    throw new Error(t('failed_to_load'))
++  return BigInt(rate) * BigInt(bytes)
++}
++
++export const getTronSwapBytes = async (
++  input: Parameters<typeof getTronSigningInputs>[0]
++) => {
++  const [signing] = await getTronSigningInputs(input)
++  const { walletCore } = input
++  const raw = TW.TxCompiler.Proto.PreSigningOutput.decode(
++    walletCore.TransactionCompiler.preImageHashes(
++      walletCore.CoinType.tron,
++      TW.Tron.Proto.SigningInput.encode(signing).finish()
++    )
++  )
++  if (raw.error || !raw.data.length) throw new Error(t('failed_to_load'))
++  // Protobuf envelope, one 65-byte signature and the 64-byte result allowance.
++  const length = raw.data.length
++  return length + 1 + (length < 128 ? 1 : length < 16384 ? 2 : 3) + 67 + 64
++}
++
++// The SDK fee can already contain one ATA rent. Price every creation funded
++// by the payer once and account for any additional SOL transferred by it.
++export const getSolanaSwapReserve = ({
++  data,
++  networkFee,
++  fee,
++  address,
++  nativeAmount,
++}: {
++  data: string
++  networkFee: bigint
++  fee: bigint
++  address: string
++  nativeAmount: bigint
++}) => {
++  const { message } = VersionedTransaction.deserialize(
++    Buffer.from(data, 'base64')
++  )
++  const keys = message.staticAccountKeys
++  const creations = new Set<number>()
++  let sent = 0n
++  for (const ix of message.compiledInstructions) {
++    if (keys[ix.accountKeyIndexes[0]]?.toBase58() !== address) continue
++    const program = keys[ix.programIdIndex]
++    if (program.equals(ASSOCIATED_TOKEN_PROGRAM_ID)) {
++      // Create and CreateIdempotent can target the same account. RecoverNested
++      // does not create one.
++      if ((ix.data[0] ?? 0) <= 1) creations.add(ix.accountKeyIndexes[1])
++    } else if (program.equals(SystemProgram.programId)) {
++      const bytes = Buffer.from(ix.data)
++      if (bytes.length >= 12 && [0, 2].includes(bytes.readUInt32LE(0)))
++        sent += bytes.readBigUInt64LE(4)
++    }
++  }
++  const rent = BigInt(creations.size) * BigInt(solanaConfig.ataRentLamports)
++  return (
++    bigIntMax(fee, networkFee, getSolanaMessageFee(message) + rent) +
++    bigIntMax(0n, sent - nativeAmount)
++  )
++}
 diff --git a/core/ui/vault/swap/utxoSwap.ts b/core/ui/vault/swap/utxoSwap.ts
 new file mode 100644
-index 0000000..e02bdcc
+index 0000000..d0ccf2d
 --- /dev/null
 +++ b/core/ui/vault/swap/utxoSwap.ts
-@@ -0,0 +1,76 @@
-+import { toChainAmount } from '@vultisig/core-chain/amount/toChainAmount'
+@@ -0,0 +1,54 @@
 +import { UtxoChain } from '@vultisig/core-chain/Chain'
-+import { isChainOfKind } from '@vultisig/core-chain/ChainKind'
 +import { getUtxoByteFee } from '@vultisig/core-chain/chains/utxo/fee/byteFee'
 +import { getZcashConventionalFee } from '@vultisig/core-chain/chains/utxo/fee/zip317'
 +import { minUtxo } from '@vultisig/core-chain/chains/utxo/minUtxo'
 +import { getUtxos } from '@vultisig/core-chain/chains/utxo/tx/getUtxos'
 +import { utxoChainScriptType } from '@vultisig/core-chain/chains/utxo/tx/UtxoScriptType'
 +import { getUtxoSigningInputs } from '@vultisig/core-mpc/keysign/signingInputs/resolvers/utxo'
-+import {
-+  buildSwapKeysignPayload,
-+  BuildSwapKeysignPayloadInput,
-+} from '@vultisig/core-mpc/keysign/swap/build'
 +import { t } from 'i18next'
 +
 +// Estimate before the deposit address and memo exist. Leave spendable change:
@@ -202,31 +868,15 @@ index 0000000..e02bdcc
 +  return amount > minUtxo[chain] ? amount : 0n
 +}
 +
-+export const buildCheckedSwapPayload = async (
-+  input: BuildSwapKeysignPayloadInput
++export const assertUtxoSwapAmount = async (
++  input: Parameters<typeof getUtxoSigningInputs>[0],
++  requested: bigint
 +) => {
-+  const { fromCoin, swapQuote, walletCore, fromPublicKey } = input
-+  if (!isChainOfKind(fromCoin.chain, 'utxo'))
-+    return buildSwapKeysignPayload(input)
-+
-+  const requested = toChainAmount(input.amount, fromCoin.decimals)
-+  if (requested <= 0n || swapQuote.requestedAmount !== requested)
-+    throw new Error(t('swap_quote_expired'))
-+  const keysignPayload = await buildSwapKeysignPayload(input)
-+  if (keysignPayload.toAmount !== requested.toString())
-+    throw new Error(t('swap_quote_expired'))
-+
 +  // The SDK verifies the outputs of a prebuilt Bitcoin PSBT against toAmount.
 +  // For local plans WalletCore can silently deduct fees even with MAX off.
-+  if (keysignPayload.signData.case !== 'signBitcoin') {
-+    const [signing] = await getUtxoSigningInputs({
-+      keysignPayload,
-+      publicKey: fromPublicKey,
-+      walletCore,
-+    })
-+    const plan = signing?.plan
-+    if (plan?.error !== 0 || plan.amount?.toString() !== requested.toString())
-+      throw new Error(t('send_insufficient_balance_for_fee'))
-+  }
-+  return keysignPayload
++  if (input.keysignPayload.signData.case === 'signBitcoin') return
++  const [signing] = await getUtxoSigningInputs(input)
++  const plan = signing?.plan
++  if (plan?.error !== 0 || plan.amount?.toString() !== requested.toString())
++    throw new Error(t('send_insufficient_balance_for_fee'))
 +}
